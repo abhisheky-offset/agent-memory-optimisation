@@ -1,0 +1,829 @@
+{
+  "info": {
+    "name": "Mem_RAG API",
+    "description": "Postman collection for Mem_RAG - Memory-Optimized RAG with NestJS",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:3000",
+      "type": "string"
+    },
+    {
+      "key": "conversationId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "messageId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "sessionId",
+      "value": "",
+      "type": "string"
+    }
+  ],
+  "item": [
+    {
+      "name": "Health & Observability",
+      "item": [
+        {
+          "name": "Health Check",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/",
+              "host": ["{{baseUrl}}"],
+              "path": [""]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Prometheus Metrics",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/metrics",
+              "host": ["{{baseUrl}}"],
+              "path": ["metrics"]
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Conversations",
+      "item": [
+        {
+          "name": "Create Conversation",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const res = pm.response.json();",
+                  "if (res.id) {",
+                  "    pm.collectionVariables.set('conversationId', res.id);",
+                  "    console.log('Stored conversationId:', res.id);",
+                  "}",
+                  "",
+                  "pm.test('Status is 201', () => {",
+                  "    pm.response.to.have.status(201);",
+                  "});",
+                  "",
+                  "pm.test('Response has id', () => {",
+                  "    pm.expect(res).to.have.property('id');",
+                  "});",
+                  "",
+                  "pm.test('Response has agent_id', () => {",
+                  "    pm.expect(res).to.have.property('agent_id');",
+                  "});",
+                  "",
+                  "pm.test('Response has timestamps', () => {",
+                  "    pm.expect(res).to.have.property('created_at');",
+                  "    pm.expect(res).to.have.property('updated_at');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"agent_id\": \"agent-001\",\n  \"metadata\": {\n    \"user\": \"test-user\",\n    \"purpose\": \"debugging-session\"\n  }\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/conversations",
+              "host": ["{{baseUrl}}"],
+              "path": ["conversations"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "List Conversations",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "",
+                  "pm.test('Response is array or paginated object', () => {",
+                  "    const res = pm.response.json();",
+                  "    pm.expect(Array.isArray(res) || res.data).to.be.true;",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/conversations?agent_id=agent-001&page=1&limit=20",
+              "host": ["{{baseUrl}}"],
+              "path": ["conversations"],
+              "query": [
+                { "key": "agent_id", "value": "agent-001" },
+                { "key": "page", "value": "1" },
+                { "key": "limit", "value": "20" }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Get Conversation by ID",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "",
+                  "pm.test('Response has correct id', () => {",
+                  "    const res = pm.response.json();",
+                  "    pm.expect(res.id).to.eql(pm.collectionVariables.get('conversationId'));",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/conversations/{{conversationId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["conversations", "{{conversationId}}"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Delete Conversation",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200 or 204', () => {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 204]);",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/conversations/{{conversationId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["conversations", "{{conversationId}}"]
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Messages",
+      "item": [
+        {
+          "name": "Add User Message",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const res = pm.response.json();",
+                  "if (res.id) {",
+                  "    pm.collectionVariables.set('messageId', res.id);",
+                  "    console.log('Stored messageId:', res.id);",
+                  "}",
+                  "",
+                  "pm.test('Status is 201', () => {",
+                  "    pm.response.to.have.status(201);",
+                  "});",
+                  "",
+                  "pm.test('Response has correct role', () => {",
+                  "    pm.expect(res.role).to.eql('user');",
+                  "});",
+                  "",
+                  "pm.test('Response has token_count', () => {",
+                  "    pm.expect(res.token_count).to.be.a('number');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"role\": \"user\",\n  \"content\": \"What is the capital of France?\",\n  \"token_count\": 8,\n  \"metadata\": {\n    \"source\": \"web-ui\"\n  }\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/conversations/{{conversationId}}/messages",
+              "host": ["{{baseUrl}}"],
+              "path": ["conversations", "{{conversationId}}", "messages"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Add Assistant Message",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 201', () => {",
+                  "    pm.response.to.have.status(201);",
+                  "});",
+                  "",
+                  "const res = pm.response.json();",
+                  "pm.test('Response has correct role', () => {",
+                  "    pm.expect(res.role).to.eql('assistant');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"role\": \"assistant\",\n  \"content\": \"The capital of France is Paris. It is the largest city in France and serves as the country's political, economic, and cultural center.\",\n  \"token_count\": 28,\n  \"metadata\": {\n    \"model\": \"gpt-4\",\n    \"finish_reason\": \"stop\"\n  }\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/conversations/{{conversationId}}/messages",
+              "host": ["{{baseUrl}}"],
+              "path": ["conversations", "{{conversationId}}", "messages"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Add System Message",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 201', () => {",
+                  "    pm.response.to.have.status(201);",
+                  "});",
+                  "",
+                  "const res = pm.response.json();",
+                  "pm.test('Role is system', () => {",
+                  "    pm.expect(res.role).to.eql('system');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"role\": \"system\",\n  \"content\": \"You are a helpful assistant with knowledge about world geography.\",\n  \"token_count\": 12,\n  \"metadata\": null\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/conversations/{{conversationId}}/messages",
+              "host": ["{{baseUrl}}"],
+              "path": ["conversations", "{{conversationId}}", "messages"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Add Tool Message",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 201', () => {",
+                  "    pm.response.to.have.status(201);",
+                  "});",
+                  "",
+                  "const res = pm.response.json();",
+                  "pm.test('Role is tool', () => {",
+                  "    pm.expect(res.role).to.eql('tool');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"role\": \"tool\",\n  \"content\": \"{\\\"result\\\": \\\"Paris\\\", \\\"confidence\\\": 0.99}\",\n  \"token_count\": 10,\n  \"metadata\": {\n    \"tool_name\": \"geography_lookup\",\n    \"tool_call_id\": \"call_abc123\"\n  }\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/conversations/{{conversationId}}/messages",
+              "host": ["{{baseUrl}}"],
+              "path": ["conversations", "{{conversationId}}", "messages"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "List Messages",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "",
+                  "pm.test('Response is array or paginated', () => {",
+                  "    const res = pm.response.json();",
+                  "    pm.expect(Array.isArray(res) || res.data).to.be.true;",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/conversations/{{conversationId}}/messages?page=1&limit=50",
+              "host": ["{{baseUrl}}"],
+              "path": ["conversations", "{{conversationId}}", "messages"],
+              "query": [
+                { "key": "page", "value": "1" },
+                { "key": "limit", "value": "50" }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Get Message by ID",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "",
+                  "pm.test('Message has content', () => {",
+                  "    const res = pm.response.json();",
+                  "    pm.expect(res).to.have.property('content');",
+                  "    pm.expect(res).to.have.property('role');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/conversations/{{conversationId}}/messages/{{messageId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["conversations", "{{conversationId}}", "messages", "{{messageId}}"]
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Summaries",
+      "item": [
+        {
+          "name": "Create Summary",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 201', () => {",
+                  "    pm.response.to.have.status(201);",
+                  "});",
+                  "",
+                  "const res = pm.response.json();",
+                  "pm.test('Summary has required fields', () => {",
+                  "    pm.expect(res).to.have.property('id');",
+                  "    pm.expect(res).to.have.property('intent');",
+                  "    pm.expect(res).to.have.property('content');",
+                  "    pm.expect(res).to.have.property('token_count');",
+                  "});",
+                  "",
+                  "pm.test('Decisions is array', () => {",
+                  "    pm.expect(res.decisions).to.be.an('array');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"intent\": \"User asked about geography facts, specifically European capitals\",\n  \"decisions\": [\n    \"Provided factual answer about Paris being capital of France\"\n  ],\n  \"open_tasks\": [],\n  \"context_notes\": [\n    \"User seems interested in geography\",\n    \"May ask follow-up questions about other capitals\"\n  ],\n  \"content\": \"The conversation covered a question about the capital of France. The assistant correctly identified Paris as the capital and provided brief context about its significance.\",\n  \"token_count\": 45,\n  \"from_message_id\": null,\n  \"to_message_id\": null\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/conversations/{{conversationId}}/summaries",
+              "host": ["{{baseUrl}}"],
+              "path": ["conversations", "{{conversationId}}", "summaries"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "List Summaries",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "",
+                  "pm.test('Response is array or paginated', () => {",
+                  "    const res = pm.response.json();",
+                  "    pm.expect(Array.isArray(res) || res.data).to.be.true;",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/conversations/{{conversationId}}/summaries?page=1&limit=10",
+              "host": ["{{baseUrl}}"],
+              "path": ["conversations", "{{conversationId}}", "summaries"],
+              "query": [
+                { "key": "page", "value": "1" },
+                { "key": "limit", "value": "10" }
+              ]
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Agent Sessions",
+      "item": [
+        {
+          "name": "Create Agent Session",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "const res = pm.response.json();",
+                  "if (res.id) {",
+                  "    pm.collectionVariables.set('sessionId', res.id);",
+                  "    console.log('Stored sessionId:', res.id);",
+                  "}",
+                  "",
+                  "pm.test('Status is 201', () => {",
+                  "    pm.response.to.have.status(201);",
+                  "});",
+                  "",
+                  "pm.test('Default status is PENDING', () => {",
+                  "    pm.expect(res.status).to.eql('PENDING');",
+                  "});",
+                  "",
+                  "pm.test('Has version field', () => {",
+                  "    pm.expect(res).to.have.property('version');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"agent_id\": \"agent-001\",\n  \"plan\": [\n    { \"step\": 1, \"action\": \"retrieve_context\", \"description\": \"Fetch relevant memories\" },\n    { \"step\": 2, \"action\": \"generate_response\", \"description\": \"Generate AI response\" },\n    { \"step\": 3, \"action\": \"store_memory\", \"description\": \"Store new memory\" }\n  ],\n  \"state\": {\n    \"context_tokens\": 0,\n    \"retrieval_count\": 0\n  }\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/agent-sessions",
+              "host": ["{{baseUrl}}"],
+              "path": ["agent-sessions"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "List Agent Sessions",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => {",
+                  "    pm.response.to.have.status(200);",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/agent-sessions?agent_id=agent-001&status=PENDING",
+              "host": ["{{baseUrl}}"],
+              "path": ["agent-sessions"],
+              "query": [
+                { "key": "agent_id", "value": "agent-001" },
+                { "key": "status", "value": "PENDING" }
+              ]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Get Agent Session by ID",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "",
+                  "const res = pm.response.json();",
+                  "pm.test('Has session fields', () => {",
+                  "    pm.expect(res).to.have.property('agent_id');",
+                  "    pm.expect(res).to.have.property('status');",
+                  "    pm.expect(res).to.have.property('plan');",
+                  "    pm.expect(res).to.have.property('current_step');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/agent-sessions/{{sessionId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["agent-sessions", "{{sessionId}}"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Update Session - Start Running",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "",
+                  "const res = pm.response.json();",
+                  "pm.test('Status updated to RUNNING', () => {",
+                  "    pm.expect(res.status).to.eql('RUNNING');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"RUNNING\",\n  \"worker_id\": \"worker-1\",\n  \"started_at\": \"2026-03-10T10:00:00.000Z\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/agent-sessions/{{sessionId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["agent-sessions", "{{sessionId}}"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Update Session - Complete",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "",
+                  "const res = pm.response.json();",
+                  "pm.test('Status updated to COMPLETED', () => {",
+                  "    pm.expect(res.status).to.eql('COMPLETED');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"COMPLETED\",\n  \"current_step\": 3,\n  \"completed_at\": \"2026-03-10T10:05:00.000Z\",\n  \"state\": {\n    \"context_tokens\": 1250,\n    \"retrieval_count\": 3,\n    \"summary_generated\": true\n  }\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/agent-sessions/{{sessionId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["agent-sessions", "{{sessionId}}"]
+            }
+          },
+          "response": []
+        },
+        {
+          "name": "Update Session - Failed",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => {",
+                  "    pm.response.to.have.status(200);",
+                  "});",
+                  "",
+                  "const res = pm.response.json();",
+                  "pm.test('Status is FAILED', () => {",
+                  "    pm.expect(res.status).to.eql('FAILED');",
+                  "});",
+                  "",
+                  "pm.test('Error message is set', () => {",
+                  "    pm.expect(res.error).to.be.a('string');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"FAILED\",\n  \"error\": \"Token limit exceeded during context retrieval\",\n  \"completed_at\": \"2026-03-10T10:02:00.000Z\"\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/agent-sessions/{{sessionId}}",
+              "host": ["{{baseUrl}}"],
+              "path": ["agent-sessions", "{{sessionId}}"]
+            }
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Embeddings",
+      "item": [
+        {
+          "name": "Semantic Search",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200 or 201', () => {",
+                  "    pm.expect(pm.response.code).to.be.oneOf([200, 201]);",
+                  "});",
+                  "",
+                  "const res = pm.response.json();",
+                  "pm.test('Response is array of results', () => {",
+                  "    pm.expect(Array.isArray(res) || res.results).to.be.true;",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"conversation_id\": \"{{conversationId}}\",\n  \"query\": \"What is the capital of France?\",\n  \"top_k\": 5\n}"
+            },
+            "url": {
+              "raw": "{{baseUrl}}/embeddings/search",
+              "host": ["{{baseUrl}}"],
+              "path": ["embeddings", "search"]
+            }
+          },
+          "response": []
+        }
+      ]
+    }
+  ]
+}

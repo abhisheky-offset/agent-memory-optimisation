@@ -1,0 +1,8 @@
+export const TOKEN_DEFAULTS = {
+  THRESHOLD: 4000,
+  SAFETY_BUFFER: 200,
+  STM_RATIO: 0.4,
+  SUMMARY_RATIO: 0.2,
+  VECTOR_RATIO: 0.3,
+  SYSTEM_RATIO: 0.1,
+} as const;
