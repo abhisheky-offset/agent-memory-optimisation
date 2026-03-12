@@ -1,0 +1,1392 @@
+{
+  "info": {
+    "name": "Mem_RAG — Memory-Optimized RAG API",
+    "description": "Complete test collection for the Mem_RAG API (26 endpoints).\n\n**Setup:**\n1. Import this collection into Postman\n2. Run requests in folder order: Health → Conversations → Messages → Memory → Sessions → Tool Calls\n3. Variables like `conversation_id`, `message_id`, `session_id` are auto-set via test scripts\n\n**Base URL:** `http://localhost:3000`\n**Swagger UI:** `http://localhost:3000/api/docs`",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "base_url", "value": "http://localhost:3000" },
+    { "key": "conversation_id", "value": "" },
+    { "key": "message_id", "value": "" },
+    { "key": "session_id", "value": "" },
+    { "key": "tool_call_id", "value": "" },
+    { "key": "agent_id", "value": "agent-001" },
+    { "key": "worker_id", "value": "worker-001" }
+  ],
+  "item": [
+    {
+      "name": "1. Health Checks",
+      "description": "Verify PostgreSQL and Redis connectivity before testing other endpoints.",
+      "item": [
+        {
+          "name": "1.1 Overall Health",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "{{base_url}}/health", "host": ["{{base_url}}"], "path": ["health"] }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Status is ok', () => {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.status).to.eql('ok');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ]
+        },
+        {
+          "name": "1.2 Database Health",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "{{base_url}}/health/db", "host": ["{{base_url}}"], "path": ["health", "db"] }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Postgres is up', () => {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.info.postgres.status).to.eql('up');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ]
+        },
+        {
+          "name": "1.3 Redis Health",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "{{base_url}}/health/redis", "host": ["{{base_url}}"], "path": ["health", "redis"] }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Redis is up', () => {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.info.redis.status).to.eql('up');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "2. Conversations",
+      "description": "CRUD operations for conversations.",
+      "item": [
+        {
+          "name": "2.1 Create Conversation",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 201', () => pm.response.to.have.status(201));",
+                  "pm.test('Has id and agent_id', () => {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.id).to.be.a('string');",
+                  "  pm.expect(body.agent_id).to.eql(pm.collectionVariables.get('agent_id'));",
+                  "  pm.expect(body).to.have.property('created_at');",
+                  "});",
+                  "",
+                  "const body = pm.response.json();",
+                  "pm.collectionVariables.set('conversation_id', body.id);",
+                  "console.log('Stored conversation_id:', body.id);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"agent_id\": \"{{agent_id}}\",\n  \"metadata\": {\n    \"user\": \"test-user\",\n    \"purpose\": \"postman-testing\"\n  }\n}"
+            },
+            "url": { "raw": "{{base_url}}/conversations", "host": ["{{base_url}}"], "path": ["conversations"] }
+          }
+        },
+        {
+          "name": "2.2 List Conversations",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Has paginated data', () => {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.data).to.be.an('array');",
+                  "  pm.expect(body.total).to.be.a('number');",
+                  "  pm.expect(body.page).to.eql(1);",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/conversations?agent_id={{agent_id}}&page=1&limit=10",
+              "host": ["{{base_url}}"],
+              "path": ["conversations"],
+              "query": [
+                { "key": "agent_id", "value": "{{agent_id}}" },
+                { "key": "page", "value": "1" },
+                { "key": "limit", "value": "10" }
+              ]
+            }
+          }
+        },
+        {
+          "name": "2.3 Get Conversation by ID",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Returns correct conversation with relations', () => {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.id).to.eql(pm.collectionVariables.get('conversation_id'));",
+                  "  pm.expect(body.messages).to.be.an('array');",
+                  "  pm.expect(body.summaries).to.be.an('array');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/conversations/{{conversation_id}}",
+              "host": ["{{base_url}}"],
+              "path": ["conversations", "{{conversation_id}}"]
+            }
+          }
+        },
+        {
+          "name": "2.4 Get Conversation — 404 Not Found",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 404', () => pm.response.to.have.status(404));"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/conversations/00000000-0000-0000-0000-000000000000",
+              "host": ["{{base_url}}"],
+              "path": ["conversations", "00000000-0000-0000-0000-000000000000"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "3. Messages",
+      "description": "Add and retrieve messages within a conversation. Run after creating a conversation in folder 2.",
+      "item": [
+        {
+          "name": "3.1 Add System Message",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 201', () => pm.response.to.have.status(201));",
+                  "pm.test('Token count auto-calculated', () => {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.token_count).to.be.above(0);",
+                  "  pm.expect(body.role).to.eql('system');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"role\": \"system\",\n  \"content\": \"You are a helpful AI assistant with memory capabilities. You can recall past conversations and provide context-aware responses.\",\n  \"token_count\": 0,\n  \"metadata\": { \"type\": \"system-prompt\" }\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/conversations/{{conversation_id}}/messages",
+              "host": ["{{base_url}}"],
+              "path": ["conversations", "{{conversation_id}}", "messages"]
+            }
+          }
+        },
+        {
+          "name": "3.2 Add User Message",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 201', () => pm.response.to.have.status(201));",
+                  "pm.test('Role is user with auto token count', () => {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.role).to.eql('user');",
+                  "  pm.expect(body.token_count).to.be.above(0);",
+                  "  pm.expect(body.conversation_id).to.eql(pm.collectionVariables.get('conversation_id'));",
+                  "});",
+                  "",
+                  "const body = pm.response.json();",
+                  "pm.collectionVariables.set('message_id', body.id);",
+                  "console.log('Stored message_id:', body.id);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"role\": \"user\",\n  \"content\": \"Can you explain how the three-tier memory architecture works in Mem_RAG? I want to understand the difference between STM, summaries, and vector embeddings.\",\n  \"token_count\": 0,\n  \"metadata\": { \"source\": \"postman-test\" }\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/conversations/{{conversation_id}}/messages",
+              "host": ["{{base_url}}"],
+              "path": ["conversations", "{{conversation_id}}", "messages"]
+            }
+          }
+        },
+        {
+          "name": "3.3 Add Assistant Message",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 201', () => pm.response.to.have.status(201));",
+                  "pm.test('Role is assistant', () => {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.role).to.eql('assistant');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"role\": \"assistant\",\n  \"content\": \"Mem_RAG uses three memory tiers: 1) Short-Term Memory (STM) stores the last 10 messages in Redis for instant access. 2) Summaries compress older conversations into structured notes with intent, decisions, and open tasks. 3) Vector Embeddings enable semantic search across all historical messages using cosine similarity. When retrieving context, the system allocates a token budget across all three tiers and assembles the most relevant information.\",\n  \"token_count\": 0\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/conversations/{{conversation_id}}/messages",
+              "host": ["{{base_url}}"],
+              "path": ["conversations", "{{conversation_id}}", "messages"]
+            }
+          }
+        },
+        {
+          "name": "3.4 Add Follow-up User Message",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 201', () => pm.response.to.have.status(201));"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"role\": \"user\",\n  \"content\": \"What happens when the conversation exceeds the token threshold? How does summarization get triggered?\",\n  \"token_count\": 0\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/conversations/{{conversation_id}}/messages",
+              "host": ["{{base_url}}"],
+              "path": ["conversations", "{{conversation_id}}", "messages"]
+            }
+          }
+        },
+        {
+          "name": "3.5 Add Follow-up Assistant Response",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 201', () => pm.response.to.have.status(201));"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"role\": \"assistant\",\n  \"content\": \"When the total token count for a conversation crosses the configured threshold (default: 4000 tokens), the summarization pipeline activates. It collects all un-summarized messages, sends them to GPT-4o-mini with a structured prompt, and saves the resulting summary with fields for intent, key decisions, open tasks, and context notes. After summarization, the token count cache in Redis is invalidated so the next retrieval uses accurate numbers.\",\n  \"token_count\": 0\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/conversations/{{conversation_id}}/messages",
+              "host": ["{{base_url}}"],
+              "path": ["conversations", "{{conversation_id}}", "messages"]
+            }
+          }
+        },
+        {
+          "name": "3.6 Add Tool Message",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 201', () => pm.response.to.have.status(201));",
+                  "pm.test('Role is tool', () => {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.role).to.eql('tool');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"role\": \"tool\",\n  \"content\": \"{\\\"search_results\\\": [{\\\"title\\\": \\\"Token Management Best Practices\\\", \\\"url\\\": \\\"https://example.com/tokens\\\"}]}\",\n  \"token_count\": 0,\n  \"metadata\": { \"tool_name\": \"web_search\", \"tool_call_id\": \"call-001\" }\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/conversations/{{conversation_id}}/messages",
+              "host": ["{{base_url}}"],
+              "path": ["conversations", "{{conversation_id}}", "messages"]
+            }
+          }
+        },
+        {
+          "name": "3.7 List Messages (Paginated)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Returns paginated messages', () => {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.data).to.be.an('array');",
+                  "  pm.expect(body.data.length).to.be.above(0);",
+                  "  pm.expect(body.total).to.be.a('number');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/conversations/{{conversation_id}}/messages?page=1&limit=10",
+              "host": ["{{base_url}}"],
+              "path": ["conversations", "{{conversation_id}}", "messages"],
+              "query": [
+                { "key": "page", "value": "1" },
+                { "key": "limit", "value": "10" }
+              ]
+            }
+          }
+        },
+        {
+          "name": "3.8 Get Single Message",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Returns correct message', () => {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.id).to.eql(pm.collectionVariables.get('message_id'));",
+                  "  pm.expect(body).to.have.property('content');",
+                  "  pm.expect(body).to.have.property('role');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/conversations/{{conversation_id}}/messages/{{message_id}}",
+              "host": ["{{base_url}}"],
+              "path": ["conversations", "{{conversation_id}}", "messages", "{{message_id}}"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "4. Memory Retrieval",
+      "description": "Retrieve assembled context from all memory tiers. Run after adding messages in folder 3.",
+      "item": [
+        {
+          "name": "4.1 Get Structured Context (with query)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Returns tiered context', () => {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.property('stm');",
+                  "  pm.expect(body).to.have.property('summaries');",
+                  "  pm.expect(body).to.have.property('vectors');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/memory/{{conversation_id}}/context?query=memory architecture",
+              "host": ["{{base_url}}"],
+              "path": ["memory", "{{conversation_id}}", "context"],
+              "query": [{ "key": "query", "value": "memory architecture" }]
+            }
+          }
+        },
+        {
+          "name": "4.2 Get Structured Context (no query)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/memory/{{conversation_id}}/context",
+              "host": ["{{base_url}}"],
+              "path": ["memory", "{{conversation_id}}", "context"]
+            }
+          }
+        },
+        {
+          "name": "4.3 Get Formatted Context (LLM-Ready)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/memory/{{conversation_id}}/context/formatted?query=token budget",
+              "host": ["{{base_url}}"],
+              "path": ["memory", "{{conversation_id}}", "context", "formatted"],
+              "query": [{ "key": "query", "value": "token budget" }]
+            }
+          }
+        },
+        {
+          "name": "4.4 Trigger Summarization Check",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Returns summarized flag', () => {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.have.property('summarized');",
+                  "  pm.expect(body.summarized).to.be.a('boolean');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/memory/{{conversation_id}}/summarize",
+              "host": ["{{base_url}}"],
+              "path": ["memory", "{{conversation_id}}", "summarize"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "5. Agent Sessions — Full Lifecycle",
+      "description": "Create → Start → Advance → Pause → Resume → Fail → Recover → Complete.\nRun these in order to test the full state machine.",
+      "item": [
+        {
+          "name": "5.1 Create Session",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 201', () => pm.response.to.have.status(201));",
+                  "pm.test('Session created in PENDING state', () => {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.status).to.eql('PENDING');",
+                  "  pm.expect(body.current_step).to.eql(0);",
+                  "  pm.expect(body.plan).to.be.an('array').with.lengthOf(4);",
+                  "});",
+                  "",
+                  "const body = pm.response.json();",
+                  "pm.collectionVariables.set('session_id', body.id);",
+                  "console.log('Stored session_id:', body.id);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"agent_id\": \"{{agent_id}}\",\n  \"plan\": [\n    { \"action\": \"research\", \"params\": { \"topic\": \"NestJS memory management\" } },\n    { \"action\": \"write_code\", \"params\": { \"file\": \"memory.service.ts\" } },\n    { \"action\": \"run_tests\", \"params\": {} },\n    { \"action\": \"deploy\", \"params\": { \"env\": \"staging\" } }\n  ],\n  \"state\": {\n    \"context\": \"initial-setup\",\n    \"priority\": \"high\"\n  }\n}"
+            },
+            "url": { "raw": "{{base_url}}/sessions", "host": ["{{base_url}}"], "path": ["sessions"] }
+          }
+        },
+        {
+          "name": "5.2 Get Session by ID",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Returns session with tool_calls', () => {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.id).to.eql(pm.collectionVariables.get('session_id'));",
+                  "  pm.expect(body).to.have.property('tool_calls');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/sessions/{{session_id}}",
+              "host": ["{{base_url}}"],
+              "path": ["sessions", "{{session_id}}"]
+            }
+          }
+        },
+        {
+          "name": "5.3 List Sessions by Agent",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Returns array of sessions', () => {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.be.an('array');",
+                  "  pm.expect(body.length).to.be.above(0);",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/sessions?agent_id={{agent_id}}",
+              "host": ["{{base_url}}"],
+              "path": ["sessions"],
+              "query": [{ "key": "agent_id", "value": "{{agent_id}}" }]
+            }
+          }
+        },
+        {
+          "name": "5.4 Start Session (PENDING → RUNNING)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Session is now RUNNING', () => {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.status).to.eql('RUNNING');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"worker_id\": \"{{worker_id}}\"\n}" },
+            "url": {
+              "raw": "{{base_url}}/sessions/{{session_id}}/start",
+              "host": ["{{base_url}}"],
+              "path": ["sessions", "{{session_id}}", "start"]
+            }
+          }
+        },
+        {
+          "name": "5.5 Advance Step (0 → 1)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Step advanced to 1', () => {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.current_step).to.eql(1);",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/sessions/{{session_id}}/advance",
+              "host": ["{{base_url}}"],
+              "path": ["sessions", "{{session_id}}", "advance"]
+            }
+          }
+        },
+        {
+          "name": "5.6 Update Session State",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('State was patched', () => {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.state.research_complete).to.eql(true);",
+                  "  pm.expect(body.state.findings).to.be.an('array');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"research_complete\": true,\n  \"findings\": [\n    \"NestJS uses dependency injection\",\n    \"TypeORM supports migrations\",\n    \"Redis is ideal for session caching\"\n  ],\n  \"last_updated_by\": \"{{worker_id}}\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/sessions/{{session_id}}/state",
+              "host": ["{{base_url}}"],
+              "path": ["sessions", "{{session_id}}", "state"]
+            }
+          }
+        },
+        {
+          "name": "5.7 Pause Session (RUNNING → PAUSED)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Session is PAUSED', () => {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.status).to.eql('PAUSED');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/sessions/{{session_id}}/pause",
+              "host": ["{{base_url}}"],
+              "path": ["sessions", "{{session_id}}", "pause"]
+            }
+          }
+        },
+        {
+          "name": "5.8 Resume Session (PAUSED → RUNNING)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Session is RUNNING again', () => {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.status).to.eql('RUNNING');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"worker_id\": \"{{worker_id}}\"\n}" },
+            "url": {
+              "raw": "{{base_url}}/sessions/{{session_id}}/start",
+              "host": ["{{base_url}}"],
+              "path": ["sessions", "{{session_id}}", "start"]
+            }
+          }
+        },
+        {
+          "name": "5.9 Fail Session (RUNNING → FAILED)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Session is FAILED', () => {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.status).to.eql('FAILED');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"error\": \"OpenAI API rate limit exceeded during embedding generation\"\n}" },
+            "url": {
+              "raw": "{{base_url}}/sessions/{{session_id}}/fail",
+              "host": ["{{base_url}}"],
+              "path": ["sessions", "{{session_id}}", "fail"]
+            }
+          }
+        },
+        {
+          "name": "5.10 Recover Session (FAILED → RECOVERING)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Session is RECOVERING', () => {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.status).to.eql('RECOVERING');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/sessions/{{session_id}}/recover",
+              "host": ["{{base_url}}"],
+              "path": ["sessions", "{{session_id}}", "recover"]
+            }
+          }
+        },
+        {
+          "name": "5.11 Restart After Recovery (RECOVERING → RUNNING)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Session is RUNNING after recovery', () => {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.status).to.eql('RUNNING');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"worker_id\": \"{{worker_id}}\"\n}" },
+            "url": {
+              "raw": "{{base_url}}/sessions/{{session_id}}/start",
+              "host": ["{{base_url}}"],
+              "path": ["sessions", "{{session_id}}", "start"]
+            }
+          }
+        },
+        {
+          "name": "5.12 Complete Session (RUNNING → COMPLETED)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Session is COMPLETED', () => {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.status).to.eql('COMPLETED');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/sessions/{{session_id}}/complete",
+              "host": ["{{base_url}}"],
+              "path": ["sessions", "{{session_id}}", "complete"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "6. Tool Calls",
+      "description": "Log and complete tool invocations. Creates a fresh RUNNING session first.",
+      "item": [
+        {
+          "name": "6.0 Create Fresh Session for Tool Calls",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 201', () => pm.response.to.have.status(201));",
+                  "const body = pm.response.json();",
+                  "pm.collectionVariables.set('session_id', body.id);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"agent_id\": \"{{agent_id}}\",\n  \"plan\": [{ \"action\": \"search\", \"params\": {} }],\n  \"state\": {}\n}"
+            },
+            "url": { "raw": "{{base_url}}/sessions", "host": ["{{base_url}}"], "path": ["sessions"] }
+          }
+        },
+        {
+          "name": "6.1 Start Session",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{\n  \"worker_id\": \"{{worker_id}}\"\n}" },
+            "url": {
+              "raw": "{{base_url}}/sessions/{{session_id}}/start",
+              "host": ["{{base_url}}"],
+              "path": ["sessions", "{{session_id}}", "start"]
+            }
+          }
+        },
+        {
+          "name": "6.2 Log Tool Call",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 201', () => pm.response.to.have.status(201));",
+                  "pm.test('Tool call logged', () => {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.tool_name).to.eql('web_search');",
+                  "  pm.expect(body.idempotency_key).to.eql('search-nestjs-001');",
+                  "});",
+                  "",
+                  "const body = pm.response.json();",
+                  "pm.collectionVariables.set('tool_call_id', body.id);",
+                  "console.log('Stored tool_call_id:', body.id);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"idempotency_key\": \"search-nestjs-001\",\n  \"tool_name\": \"web_search\",\n  \"input\": {\n    \"query\": \"NestJS memory management best practices\",\n    \"max_results\": 5\n  },\n  \"step_index\": 0\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/sessions/{{session_id}}/tool-calls",
+              "host": ["{{base_url}}"],
+              "path": ["sessions", "{{session_id}}", "tool-calls"]
+            }
+          }
+        },
+        {
+          "name": "6.3 Log Tool Call — Idempotent Retry (Same Key)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Returns existing record (idempotent)', () => {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.id).to.eql(pm.collectionVariables.get('tool_call_id'));",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"idempotency_key\": \"search-nestjs-001\",\n  \"tool_name\": \"web_search\",\n  \"input\": { \"query\": \"NestJS memory management best practices\" },\n  \"step_index\": 0\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/sessions/{{session_id}}/tool-calls",
+              "host": ["{{base_url}}"],
+              "path": ["sessions", "{{session_id}}", "tool-calls"]
+            }
+          }
+        },
+        {
+          "name": "6.4 Complete Tool Call (Success)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Tool call completed', () => {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.status).to.eql('completed');",
+                  "  pm.expect(body.output).to.have.property('results');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"output\": {\n    \"results\": [\n      { \"title\": \"NestJS Caching with Redis\", \"url\": \"https://docs.nestjs.com/techniques/caching\" },\n      { \"title\": \"Memory Management in Node.js\", \"url\": \"https://nodejs.org/en/docs/guides/diagnostics\" }\n    ],\n    \"total_results\": 2\n  },\n  \"status\": \"completed\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/sessions/tool-calls/{{tool_call_id}}/complete",
+              "host": ["{{base_url}}"],
+              "path": ["sessions", "tool-calls", "{{tool_call_id}}", "complete"]
+            }
+          }
+        },
+        {
+          "name": "6.5 Log Another Tool Call",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 201', () => pm.response.to.have.status(201));",
+                  "const body = pm.response.json();",
+                  "pm.collectionVariables.set('tool_call_id', body.id);"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"idempotency_key\": \"code-gen-002\",\n  \"tool_name\": \"code_generator\",\n  \"input\": {\n    \"language\": \"typescript\",\n    \"description\": \"Generate a Redis caching service\"\n  },\n  \"step_index\": 0\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/sessions/{{session_id}}/tool-calls",
+              "host": ["{{base_url}}"],
+              "path": ["sessions", "{{session_id}}", "tool-calls"]
+            }
+          }
+        },
+        {
+          "name": "6.6 Complete Tool Call (Failed)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Tool call marked as failed', () => {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.status).to.eql('failed');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "PATCH",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"output\": { \"error\": \"Code generation timed out after 30 seconds\" },\n  \"status\": \"failed\"\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/sessions/tool-calls/{{tool_call_id}}/complete",
+              "host": ["{{base_url}}"],
+              "path": ["sessions", "tool-calls", "{{tool_call_id}}", "complete"]
+            }
+          }
+        },
+        {
+          "name": "6.7 List Tool Calls for Session",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Returns array of tool calls', () => {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body).to.be.an('array');",
+                  "  pm.expect(body.length).to.eql(2);",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/sessions/{{session_id}}/tool-calls",
+              "host": ["{{base_url}}"],
+              "path": ["sessions", "{{session_id}}", "tool-calls"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "7. Metrics",
+      "description": "Prometheus-compatible metrics endpoint.",
+      "item": [
+        {
+          "name": "7.1 Get Prometheus Metrics",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Content-Type is text/plain', () => {",
+                  "  pm.expect(pm.response.headers.get('Content-Type')).to.include('text/plain');",
+                  "});",
+                  "pm.test('Contains metrics data', () => {",
+                  "  pm.expect(pm.response.text()).to.include('# HELP');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": { "raw": "{{base_url}}/metrics", "host": ["{{base_url}}"], "path": ["metrics"] }
+          }
+        }
+      ]
+    },
+    {
+      "name": "8. Cleanup",
+      "description": "Optional: soft-delete the test conversation.",
+      "item": [
+        {
+          "name": "8.1 Delete Conversation (Soft Delete)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 204', () => pm.response.to.have.status(204));"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "DELETE",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/conversations/{{conversation_id}}",
+              "host": ["{{base_url}}"],
+              "path": ["conversations", "{{conversation_id}}"]
+            }
+          }
+        },
+        {
+          "name": "8.2 Verify Deleted (Should 404)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 404 after deletion', () => pm.response.to.have.status(404));"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/conversations/{{conversation_id}}",
+              "host": ["{{base_url}}"],
+              "path": ["conversations", "{{conversation_id}}"]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "9. Error Scenarios",
+      "description": "Validate error handling and edge cases.",
+      "item": [
+        {
+          "name": "9.1 Invalid UUID Format → 400",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 400 for invalid UUID', () => pm.response.to.have.status(400));"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/conversations/not-a-uuid",
+              "host": ["{{base_url}}"],
+              "path": ["conversations", "not-a-uuid"]
+            }
+          }
+        },
+        {
+          "name": "9.2 Missing Required Fields → 400",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 400', () => pm.response.to.have.status(400));",
+                  "pm.test('Returns validation errors', () => {",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.message).to.be.an('array');",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": { "mode": "raw", "raw": "{}" },
+            "url": { "raw": "{{base_url}}/conversations", "host": ["{{base_url}}"], "path": ["conversations"] }
+          }
+        },
+        {
+          "name": "9.3 Invalid Message Role → 400",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 400 for invalid role', () => pm.response.to.have.status(400));"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"role\": \"invalid_role\",\n  \"content\": \"This should fail\",\n  \"token_count\": 0\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/conversations/{{conversation_id}}/messages",
+              "host": ["{{base_url}}"],
+              "path": ["conversations", "{{conversation_id}}", "messages"]
+            }
+          }
+        },
+        {
+          "name": "9.4 Message on Non-Existent Conversation → 404",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 404', () => pm.response.to.have.status(404));"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"role\": \"user\",\n  \"content\": \"This should 404\",\n  \"token_count\": 5\n}"
+            },
+            "url": {
+              "raw": "{{base_url}}/conversations/00000000-0000-0000-0000-000000000000/messages",
+              "host": ["{{base_url}}"],
+              "path": ["conversations", "00000000-0000-0000-0000-000000000000", "messages"]
+            }
+          }
+        },
+        {
+          "name": "9.5 Pagination Beyond Range → 200 Empty",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "exec": [
+                  "pm.test('Status is 200 with empty data', () => {",
+                  "  pm.response.to.have.status(200);",
+                  "  const body = pm.response.json();",
+                  "  pm.expect(body.data).to.be.an('array').with.lengthOf(0);",
+                  "});"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{base_url}}/conversations?page=9999&limit=10",
+              "host": ["{{base_url}}"],
+              "path": ["conversations"],
+              "query": [
+                { "key": "page", "value": "9999" },
+                { "key": "limit", "value": "10" }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}
