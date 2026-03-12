@@ -3,6 +3,9 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, FindOptionsWhere } from 'typeorm';
 import { Conversation } from '../database/entities/conversation.entity';
 import { Message } from '../database/entities/message.entity';
+import { TokenCounterService } from '../token-counter/token-counter.service';
+import { STMService } from '../stm/stm.service';
+import { IMessage } from '../common/interfaces/message.interface';
 import {
   CreateConversationDto,
   CreateMessageDto,
@@ -17,6 +20,8 @@ export class ConversationService {
     private readonly conversationRepo: Repository<Conversation>,
     @InjectRepository(Message)
     private readonly messageRepo: Repository<Message>,
+    private readonly tokenCounter: TokenCounterService,
+    private readonly stmService: STMService,
   ) {}
 
   async create(dto: CreateConversationDto): Promise<Conversation> {
@@ -69,11 +74,32 @@ export class ConversationService {
       throw new NotFoundException(`Conversation ${conversationId} not found`);
     }
 
+    const tokenCount = dto.token_count > 0
+      ? dto.token_count
+      : this.tokenCounter.countTokens(dto.content);
+
     const message = this.messageRepo.create({
       ...dto,
+      token_count: tokenCount,
       conversation_id: conversationId,
     });
-    return this.messageRepo.save(message);
+    const saved = await this.messageRepo.save(message);
+
+    await this.tokenCounter.incrementConversationTokenCount(conversationId, tokenCount);
+
+    // Push into STM sliding window
+    const stmMessage: IMessage = {
+      id: saved.id,
+      conversation_id: conversationId,
+      role: saved.role,
+      content: saved.content,
+      token_count: saved.token_count,
+      metadata: saved.metadata ?? undefined,
+      created_at: saved.created_at,
+    };
+    await this.stmService.store(conversationId, stmMessage);
+
+    return saved;
   }
 
   async findMessages(conversationId: string, query: PaginationQueryDto) {
