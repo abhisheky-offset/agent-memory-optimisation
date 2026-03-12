@@ -2,7 +2,10 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import axios from 'axios';
 import { ConversationService } from '../conversation/conversation.service';
-import { MemoryRetrievalService, MemoryContext } from '../memory/memory-retrieval.service';
+import {
+  MemoryRetrievalService,
+  MemoryContext,
+} from '../memory/memory-retrieval.service';
 import { TokenCounterService } from '../token-counter/token-counter.service';
 import { EmbeddingService } from '../embedding/embedding.service';
 import { Message } from '../database/entities/message.entity';
@@ -48,15 +51,21 @@ export class ChatService {
     );
   }
 
-  async chat(conversationId: string, dto: ChatMessageDto): Promise<ChatResponse> {
+  async chat(
+    conversationId: string,
+    dto: ChatMessageDto,
+  ): Promise<ChatResponse> {
     // 1. Save user message
     const userTokenCount = this.tokenCounter.countTokens(dto.content);
-    const userMessage = await this.conversationService.addMessage(conversationId, {
-      role: 'user' as any,
-      content: dto.content,
-      token_count: userTokenCount,
-      metadata: { source: 'chat-api' },
-    });
+    const userMessage = await this.conversationService.addMessage(
+      conversationId,
+      {
+        role: 'user' as any,
+        content: dto.content,
+        token_count: userTokenCount,
+        metadata: { source: 'chat-api' },
+      },
+    );
 
     // 2. Generate embedding for user message (for future vector retrieval)
     this.embeddingService
@@ -68,7 +77,9 @@ export class ChatService {
         token_count: userMessage.token_count,
         created_at: userMessage.created_at,
       })
-      .catch((err) => this.logger.warn(`Embedding generation failed: ${err.message}`));
+      .catch((err) =>
+        this.logger.warn(`Embedding generation failed: ${err.message}`),
+      );
 
     // 3. Retrieve memory context (3-tier)
     let memoryContext: MemoryContext;
@@ -78,7 +89,9 @@ export class ChatService {
         dto.content,
       );
     } catch (err) {
-      this.logger.warn(`Memory retrieval failed, proceeding without context: ${err.message}`);
+      this.logger.warn(
+        `Memory retrieval failed, proceeding without context: ${err.message}`,
+      );
       memoryContext = {
         stm: [],
         summaries: [],
@@ -90,7 +103,11 @@ export class ChatService {
 
     // 4. Build prompt with memory context
     const systemPrompt = dto.system_prompt || DEFAULT_SYSTEM_PROMPT;
-    const messages = this.buildPromptMessages(systemPrompt, memoryContext, dto.content);
+    const messages = this.buildPromptMessages(
+      systemPrompt,
+      memoryContext,
+      dto.content,
+    );
 
     // 5. Call Ollama (Llama 3.1)
     const temperature = dto.temperature ?? 0.7;
@@ -98,12 +115,15 @@ export class ChatService {
 
     // 6. Save assistant message
     const assistantTokenCount = this.tokenCounter.countTokens(assistantContent);
-    const assistantMessage = await this.conversationService.addMessage(conversationId, {
-      role: 'assistant' as any,
-      content: assistantContent,
-      token_count: assistantTokenCount,
-      metadata: { source: 'ollama', model: this.chatModel },
-    });
+    const assistantMessage = await this.conversationService.addMessage(
+      conversationId,
+      {
+        role: 'assistant' as any,
+        content: assistantContent,
+        token_count: assistantTokenCount,
+        metadata: { source: 'ollama', model: this.chatModel },
+      },
+    );
 
     // 7. Generate embedding for assistant message
     this.embeddingService
@@ -115,14 +135,19 @@ export class ChatService {
         token_count: assistantMessage.token_count,
         created_at: assistantMessage.created_at,
       })
-      .catch((err) => this.logger.warn(`Embedding generation failed: ${err.message}`));
+      .catch((err) =>
+        this.logger.warn(`Embedding generation failed: ${err.message}`),
+      );
 
     // 8. Check if summarization is needed
     let summarizationTriggered = false;
     try {
-      summarizationTriggered = await this.memoryService.checkAndSummarize(conversationId);
+      summarizationTriggered =
+        await this.memoryService.checkAndSummarize(conversationId);
       if (summarizationTriggered) {
-        this.logger.log(`Summarization triggered for conversation ${conversationId}`);
+        this.logger.log(
+          `Summarization triggered for conversation ${conversationId}`,
+        );
       }
     } catch (err) {
       this.logger.warn(`Summarization check failed: ${err.message}`);
@@ -191,7 +216,7 @@ export class ChatService {
           stream: false,
           options: { temperature },
         },
-        { timeout: 120000 }, // 2 min timeout for local model
+        { timeout: 1000000 }, // 10 min timeout for local model
       );
 
       return response.data.message?.content ?? '';
