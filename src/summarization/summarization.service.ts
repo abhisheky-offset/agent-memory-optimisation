@@ -2,7 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { ConfigService } from '@nestjs/config';
-import OpenAI from 'openai';
+import axios from 'axios';
 import { Summary } from '../database/entities/summary.entity';
 import { Message } from '../database/entities/message.entity';
 import { TokenCounterService } from '../token-counter/token-counter.service';
@@ -38,7 +38,8 @@ export class SummarizationService implements IMemoryTierProvider {
   readonly tier = MemoryTier.SUMMARY;
 
   private readonly logger = new Logger(SummarizationService.name);
-  private readonly openai: OpenAI;
+  private readonly ollamaBaseUrl: string;
+  private readonly chatModel: string;
 
   constructor(
     @InjectRepository(Summary)
@@ -48,9 +49,14 @@ export class SummarizationService implements IMemoryTierProvider {
     private readonly tokenCounter: TokenCounterService,
     private readonly configService: ConfigService,
   ) {
-    this.openai = new OpenAI({
-      apiKey: this.configService.get<string>('openai.apiKey'),
-    });
+    this.ollamaBaseUrl = this.configService.get<string>(
+      'ollama.baseUrl',
+      'http://localhost:11434',
+    );
+    this.chatModel = this.configService.get<string>(
+      'ollama.chatModel',
+      'llama3.1:latest',
+    );
   }
 
   /**
@@ -162,22 +168,26 @@ export class SummarizationService implements IMemoryTierProvider {
   }
 
   /**
-   * Call the LLM to produce a structured summary.
+   * Call the LLM to produce a structured summary via Ollama.
    */
   private async callLLMForSummary(conversationText: string): Promise<StructuredSummary> {
     return withRetry(
       async () => {
-        const response = await this.openai.chat.completions.create({
-          model: 'gpt-4o-mini',
-          messages: [
-            { role: 'system', content: SUMMARIZATION_PROMPT },
-            { role: 'user', content: conversationText },
-          ],
-          temperature: 0.3,
-          response_format: { type: 'json_object' },
-        });
+        const response = await axios.post(
+          `${this.ollamaBaseUrl}/api/chat`,
+          {
+            model: this.chatModel,
+            messages: [
+              { role: 'system', content: SUMMARIZATION_PROMPT },
+              { role: 'user', content: conversationText },
+            ],
+            format: 'json',
+            stream: false,
+            options: { temperature: 0.3 },
+          },
+        );
 
-        const raw = response.choices[0].message.content ?? '{}';
+        const raw = response.data.message?.content ?? '{}';
         const parsed = JSON.parse(raw) as StructuredSummary;
 
         return {

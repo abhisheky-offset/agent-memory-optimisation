@@ -2,7 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
 import { ConfigService } from '@nestjs/config';
-import OpenAI from 'openai';
+import axios from 'axios';
 import { Embedding } from '../database/entities/embedding.entity';
 import { Message } from '../database/entities/message.entity';
 import { withRetry } from '../common/utils/retry.util';
@@ -18,7 +18,7 @@ export class EmbeddingService implements IMemoryTierProvider {
   readonly tier = MemoryTier.VECTOR;
 
   private readonly logger = new Logger(EmbeddingService.name);
-  private readonly openai: OpenAI;
+  private readonly ollamaBaseUrl: string;
   private readonly embeddingModel: string;
 
   constructor(
@@ -29,44 +29,43 @@ export class EmbeddingService implements IMemoryTierProvider {
     private readonly dataSource: DataSource,
     private readonly configService: ConfigService,
   ) {
-    this.openai = new OpenAI({
-      apiKey: this.configService.get<string>('openai.apiKey'),
-    });
+    this.ollamaBaseUrl = this.configService.get<string>(
+      'ollama.baseUrl',
+      'http://localhost:11434',
+    );
     this.embeddingModel = this.configService.get<string>(
-      'openai.embeddingModel',
-      'text-embedding-3-small',
+      'ollama.embeddingModel',
+      'nomic-embed-text',
     );
   }
 
   /**
-   * Generate an embedding vector for a single text string.
+   * Generate an embedding vector for a single text string via Ollama.
    */
   async generateEmbedding(text: string): Promise<number[]> {
     return withRetry(
       async () => {
-        const response = await this.openai.embeddings.create({
-          model: this.embeddingModel,
-          input: text,
-        });
-        return response.data[0].embedding;
+        const response = await axios.post(
+          `${this.ollamaBaseUrl}/api/embed`,
+          { model: this.embeddingModel, input: text },
+        );
+        return response.data.embeddings[0];
       },
       { maxRetries: 3, baseDelayMs: 500 },
     );
   }
 
   /**
-   * Generate embeddings for multiple texts in a single API call.
+   * Generate embeddings for multiple texts via Ollama.
    */
   async generateEmbeddingsBatch(texts: string[]): Promise<number[][]> {
     return withRetry(
       async () => {
-        const response = await this.openai.embeddings.create({
-          model: this.embeddingModel,
-          input: texts,
-        });
-        return response.data
-          .sort((a, b) => a.index - b.index)
-          .map((d) => d.embedding);
+        const response = await axios.post(
+          `${this.ollamaBaseUrl}/api/embed`,
+          { model: this.embeddingModel, input: texts },
+        );
+        return response.data.embeddings;
       },
       { maxRetries: 3, baseDelayMs: 500 },
     );

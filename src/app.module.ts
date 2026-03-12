@@ -13,11 +13,13 @@ import { SummarizationModule } from './summarization/summarization.module';
 import { MemoryModule } from './memory/memory.module';
 import { AgentSessionModule } from './agent-session/agent-session.module';
 import { HealthModule } from './health/health.module';
+import { ChatModule } from './chat/chat.module';
 import {
   appConfig,
   databaseConfig,
   redisConfig,
   openaiConfig,
+  ollamaConfig,
   memoryConfig,
 } from './config';
 
@@ -30,6 +32,7 @@ import {
         databaseConfig,
         redisConfig,
         openaiConfig,
+        ollamaConfig,
         memoryConfig,
       ],
     }),
@@ -44,6 +47,7 @@ import {
     MemoryModule,
     AgentSessionModule,
     HealthModule,
+    ChatModule,
   ],
   controllers: [AppController],
   providers: [AppService],

@@ -15,6 +15,12 @@ async function bootstrap() {
   });
   const configService = app.get(ConfigService);
 
+  // Enable CORS for frontend development
+  app.enableCors({
+    origin: '*',
+    methods: 'GET,HEAD,PUT,PATCH,POST,DELETE',
+  });
+
   app.useGlobalPipes(
     new ValidationPipe({
       whitelist: true,
@@ -28,8 +34,8 @@ async function bootstrap() {
     .setTitle('Mem_RAG — Memory-Optimized RAG API')
     .setDescription(
       'A NestJS service that manages AI agent conversations with tiered memory ' +
-      '(STM → Summarization → Vector/Embedding), token-budget awareness, and ' +
-      'session orchestration. Backed by PostgreSQL, Redis, pgvector, and BullMQ.',
+        '(STM → Summarization → Vector/Embedding), token-budget awareness, and ' +
+        'session orchestration. Backed by PostgreSQL, Redis, pgvector, and BullMQ.',
     )
     .setVersion('1.0.0')
     .addTag('Conversations', 'Create and manage conversations and messages')
@@ -54,6 +60,9 @@ async function bootstrap() {
   const port = configService.get<number>('app.port', 3000);
   await app.listen(port);
   Logger.log(`Application running on port ${port}`, 'Bootstrap');
-  Logger.log(`Swagger docs available at http://localhost:${port}/api/docs`, 'Bootstrap');
+  Logger.log(
+    `Swagger docs available at http://localhost:${port}/api/docs`,
+    'Bootstrap',
+  );
 }
 bootstrap();
