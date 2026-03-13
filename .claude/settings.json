@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(node -e \"const p = require\\(''pdf-parse''\\); console.log\\(typeof p, typeof p.default\\)\")",
+      "Bash(node -e \"const p = require\\(''pdf-parse''\\); console.log\\(Object.keys\\(p\\)\\)\")",
+      "Bash(node -e \"const {PDFParse} = require\\(''pdf-parse''\\); console.log\\(typeof PDFParse\\)\")",
+      "Bash(node -e \":*)",
+      "WebSearch"
+    ]
+  }
+}

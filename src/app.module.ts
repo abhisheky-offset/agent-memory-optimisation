@@ -14,6 +14,12 @@ import { MemoryModule } from './memory/memory.module';
 import { AgentSessionModule } from './agent-session/agent-session.module';
 import { HealthModule } from './health/health.module';
 import { ChatModule } from './chat/chat.module';
+import { PlannerModule } from './planner/planner.module';
+import { DataProcessingModule } from './data-processing/data-processing.module';
+import { DataSourceModule } from './data-source/data-source.module';
+import { EvaluationModule } from './evaluation/evaluation.module';
+import { HumanValidationModule } from './human-validation/human-validation.module';
+import { MultiAgentModule } from './multi-agent/multi-agent.module';
 import {
   appConfig,
   databaseConfig,
@@ -21,6 +27,7 @@ import {
   openaiConfig,
   ollamaConfig,
   memoryConfig,
+  routerConfig,
 } from './config';
 
 @Module({
@@ -34,6 +41,7 @@ import {
         openaiConfig,
         ollamaConfig,
         memoryConfig,
+        routerConfig,
       ],
     }),
     DatabaseModule,
@@ -48,6 +56,12 @@ import {
     AgentSessionModule,
     HealthModule,
     ChatModule,
+    PlannerModule,
+    DataProcessingModule,
+    DataSourceModule,
+    EvaluationModule,
+    HumanValidationModule,
+    MultiAgentModule,
   ],
   controllers: [AppController],
   providers: [AppService],

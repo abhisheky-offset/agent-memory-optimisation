@@ -8,6 +8,7 @@ import {
 import { ApiTags, ApiOperation, ApiParam } from '@nestjs/swagger';
 import { ChatService } from './chat.service';
 import { ChatMessageDto } from './dto/chat-message.dto';
+import { ResponseUtil } from '../common/interfaces/api-response.interface';
 
 @ApiTags('Chat')
 @Controller('conversations')
@@ -22,10 +23,11 @@ export class ChatController {
       'saves the assistant response, and auto-triggers summarization if needed.',
   })
   @ApiParam({ name: 'conversationId', type: 'string', format: 'uuid' })
-  chat(
+  async chat(
     @Param('conversationId', ParseUUIDPipe) conversationId: string,
     @Body() dto: ChatMessageDto,
   ) {
-    return this.chatService.chat(conversationId, dto);
+    const result = await this.chatService.chat(conversationId, dto);
+    return ResponseUtil.success(result, 'Chat response generated successfully');
   }
 }

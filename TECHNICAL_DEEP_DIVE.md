@@ -1,0 +1,1240 @@
+# Mem_RAG — Technical Deep Dive
+
+A beginner-friendly explanation of every technology, pattern, and concept used in this project. After reading this, you will understand **what** each piece does, **why** we need it, and **how** it works under the hood.
+
+---
+
+## Table of Contents
+
+1. [The Core Problem: Why Do We Need This?](#1-the-core-problem)
+2. [Redis — The Fast Memory Cache](#2-redis)
+3. [Short-Term Memory (STM) — The Sliding Window](#3-short-term-memory-stm)
+4. [Token Counting — Why Tokens Matter](#4-token-counting)
+5. [Vectors & Embeddings — Teaching Computers to Understand Meaning](#5-vectors--embeddings)
+6. [pgvector — Similarity Search in PostgreSQL](#6-pgvector)
+7. [Summarization — Compressing Conversations](#7-summarization)
+8. [The Memory Retrieval Engine — Putting It All Together](#8-the-memory-retrieval-engine)
+9. [Token Budget System — Fitting Context Into a Window](#9-token-budget-system)
+10. [Agent Sessions & State Machines](#10-agent-sessions--state-machines)
+11. [Distributed Locking — Preventing Conflicts](#11-distributed-locking)
+12. [Optimistic Locking — Safe Concurrent Updates](#12-optimistic-locking)
+13. [Idempotency — Safe Retries](#13-idempotency)
+14. [BullMQ — Background Job Processing](#14-bullmq)
+15. [TypeORM & Migrations — Managing the Database](#15-typeorm--migrations)
+16. [Observability — Logging, Metrics, Health](#16-observability)
+17. [Complete Data Flow Walkthrough](#17-complete-data-flow-walkthrough)
+18. [Glossary](#18-glossary)
+
+---
+
+## 1. The Core Problem
+
+### Why does this project exist?
+
+AI language models (GPT-4, Claude, etc.) have a **context window** — a fixed amount of text they can "see" at once. Think of it like the model's short-term memory.
+
+```
+┌──────────────────────────────────────────────────────┐
+│                  Context Window (128K tokens)         │
+│                                                      │
+│  System Prompt + Conversation History + New Message   │
+│                                                      │
+│  If this overflows... the model loses older context   │
+└──────────────────────────────────────────────────────┘
+```
+
+**Problem:** A 500-message conversation might use 50,000+ tokens. If you send all of it, you waste money and risk hitting the limit. If you truncate it, the model "forgets" important earlier context.
+
+**Solution:** Mem_RAG implements **tiered memory** — like how your brain works:
+
+| Human Memory | Mem_RAG Equivalent | Storage |
+|-------------|-------------------|---------|
+| What you just heard (seconds ago) | **Short-Term Memory (STM)** | Redis |
+| Notes you wrote down | **Summaries** | PostgreSQL |
+| Long-term recall ("I remember something about...") | **Vector Embeddings** | PostgreSQL + pgvector |
+
+The system intelligently decides what to remember, what to compress, and what to search for — all within the token budget.
+
+---
+
+## 2. Redis
+
+### What is Redis?
+
+Redis is an **in-memory database** — it stores data in RAM instead of on disk. This makes it extremely fast (microseconds per operation) but the data is temporary (it can expire or be lost on restart).
+
+### Why do we use it?
+
+| Use Case | Why Redis? | Alternative Without Redis |
+|----------|-----------|--------------------------|
+| STM (recent messages) | Instant access, auto-expiration | Database query every time (10x slower) |
+| Token count cache | Avoid recounting tokens on every request | Recalculate from all messages (expensive) |
+| Session locks | Atomic, auto-expiring locks | Database locks (heavier, no auto-expiry) |
+| Worker heartbeats | 15-second TTL for liveness detection | Polling a database table (wasteful) |
+| Idempotency keys | Quick duplicate detection | Database unique constraint (slower) |
+
+### How Redis works under the hood
+
+```
+Your Application                     Redis Server (in RAM)
+      │                                      │
+      │  SET "mem:tokens:abc" "156"          │
+      │─────────────────────────────────────>│  ← Stores in hash table in RAM
+      │                    "OK"              │
+      │<─────────────────────────────────────│
+      │                                      │
+      │  GET "mem:tokens:abc"                │
+      │─────────────────────────────────────>│  ← O(1) lookup, ~0.1ms
+      │                   "156"              │
+      │<─────────────────────────────────────│
+      │                                      │
+      │  After 600 seconds (TTL)...          │
+      │                                      │
+      │  GET "mem:tokens:abc"                │
+      │─────────────────────────────────────>│  ← Key expired, auto-deleted
+      │                   null               │
+      │<─────────────────────────────────────│
+```
+
+### Redis data types we use
+
+| Type | Command | What We Use It For |
+|------|---------|-------------------|
+| **String** | `SET`, `GET`, `INCRBY` | Token counts, locks, heartbeats |
+| **List** | `RPUSH`, `LTRIM`, `LRANGE` | STM sliding window |
+
+### Key patterns in our code
+
+All Redis keys follow the pattern `mem:<module>:<id>`:
+
+```
+mem:stm:<conversationId>          → List of last 10 messages
+mem:tokens:<conversationId>       → Total token count (expires in 10 min)
+mem:session:lock:<sessionId>      → Worker ID holding the lock (30s TTL)
+mem:worker:heartbeat:<workerId>   → Timestamp (15s TTL)
+mem:idempotency:<key>             → Tool call dedup (24h TTL)
+```
+
+### How our code connects to Redis
+
+```typescript
+// src/redis/redis.module.ts — Creates a single shared connection
+@Global()  // Available to ALL modules without importing
+@Module({
+  providers: [{
+    provide: REDIS_CLIENT,
+    useFactory: (configService) => {
+      return new Redis({
+        host: 'localhost',
+        port: 6379,
+        maxRetriesPerRequest: 3,
+        retryStrategy: (times) => Math.min(times * 200, 3000),
+        // ↑ If connection drops: retry after 200ms, 400ms, 600ms... max 3s
+      });
+    },
+  }],
+})
+```
+
+Any service that needs Redis just injects it:
+
+```typescript
+constructor(
+  @Inject(REDIS_CLIENT) private readonly redis: Redis,
+) {}
+```
+
+---
+
+## 3. Short-Term Memory (STM)
+
+### What is STM?
+
+STM is a **sliding window** of the N most recent messages in a conversation (default: 10). It lives in Redis for instant access.
+
+### Why a sliding window?
+
+The most relevant context is almost always the last few messages. If someone asks "Can you fix that?", "that" refers to something said 1-2 messages ago, not 50 messages ago.
+
+### How the sliding window works
+
+```
+Window size = 4 messages
+
+After message 1:  [msg1]
+After message 2:  [msg1, msg2]
+After message 3:  [msg1, msg2, msg3]
+After message 4:  [msg1, msg2, msg3, msg4]        ← Window full
+After message 5:  [msg2, msg3, msg4, msg5]        ← msg1 pushed out
+After message 6:  [msg3, msg4, msg5, msg6]        ← msg2 pushed out
+```
+
+### How it works in Redis (the actual commands)
+
+When we store a new message:
+
+```
+Step 1: RPUSH mem:stm:conv-123 '{"role":"user","content":"Hello",...}'
+         ↑ Append to the right end of the list
+
+Step 2: LTRIM mem:stm:conv-123 -10 -1
+         ↑ Keep only the last 10 items (negative index = from the end)
+         ↑ This is what makes it a "sliding window" — old messages drop off
+
+Step 3: EXPIRE mem:stm:conv-123 86400
+         ↑ Auto-delete after 24 hours of inactivity
+```
+
+All three commands run in a **pipeline** (sent as a batch), so it's a single network round-trip:
+
+```typescript
+// src/stm/stm.service.ts
+async store(conversationId: string, message: IMessage): Promise<void> {
+  const key = REDIS_KEYS.STM_MESSAGES(conversationId);  // "mem:stm:conv-123"
+  const serialized = JSON.stringify(message);
+
+  const pipeline = this.redis.pipeline();   // Batch of commands
+  pipeline.rpush(key, serialized);          // Add to end
+  pipeline.ltrim(key, -this.windowSize, -1); // Keep last N
+  pipeline.expire(key, this.ttlSeconds);    // Refresh TTL
+  await pipeline.exec();                    // Send all at once
+}
+```
+
+### How retrieval works
+
+When the memory engine needs recent messages:
+
+```
+LRANGE mem:stm:conv-123 0 -1
+↑ Get ALL items in the list (0 to end)
+↑ Returns: [msg7, msg8, msg9, msg10]  (chronological order)
+```
+
+Then we walk **newest-to-oldest** and collect messages until the token budget runs out:
+
+```typescript
+// Walk backwards (newest first)
+for (let i = messages.length - 1; i >= 0; i--) {
+  const msg = messages[i];
+  if (msg.token_count > remainingBudget) break;  // Can't fit, stop
+  results.push(msg);
+  remainingBudget -= msg.token_count;
+}
+return results.reverse(); // Back to chronological order for the LLM
+```
+
+### Why newest-first then reverse?
+
+The AI model reads messages top-to-bottom. We want:
+1. **Selection priority**: newest messages are most relevant, so pick those first
+2. **Display order**: but show them chronologically so the conversation makes sense
+
+---
+
+## 4. Token Counting
+
+### What is a token?
+
+A **token** is the smallest unit of text that an AI model processes. It's NOT a word — it's a piece of a word.
+
+```
+"Hello, how are you?"
+
+Tokens: ["Hello", ",", " how", " are", " you", "?"]
+         = 6 tokens (not 5 words!)
+
+"authentication"
+
+Tokens: ["auth", "entic", "ation"]
+         = 3 tokens (one word = multiple tokens)
+```
+
+### Why do we count tokens?
+
+1. **Billing**: OpenAI charges per token (~$0.01 per 1K tokens for GPT-4)
+2. **Limits**: Context windows are measured in tokens (e.g., 128K tokens)
+3. **Budgeting**: We need to know exactly how much space each message takes
+
+### How tiktoken works
+
+We use **tiktoken** — the same tokenizer that OpenAI uses internally. This means our token counts match what the API will actually count.
+
+```typescript
+// src/token-counter/token-counter.service.ts
+import { encoding_for_model } from 'tiktoken';
+
+this.encoder = encoding_for_model('gpt-4o');  // Load GPT-4o's tokenizer
+
+countTokens(text: string): number {
+  return this.encoder.encode(text).length;
+  // "Hello world" → [9906, 1917] → length 2
+}
+```
+
+### Under the hood: BPE (Byte Pair Encoding)
+
+Tiktoken uses an algorithm called **BPE** (Byte Pair Encoding):
+
+```
+Step 1: Start with individual characters
+  "lower" → ['l', 'o', 'w', 'e', 'r']
+
+Step 2: Find most frequent pair and merge it
+  'l' + 'o' → 'lo'    (very common pair)
+  ['lo', 'w', 'e', 'r']
+
+Step 3: Repeat
+  'e' + 'r' → 'er'    (very common pair)
+  ['lo', 'w', 'er']
+
+Step 4: Repeat
+  'low' → 'low'       (common word piece)
+  ['low', 'er']
+
+Final: "lower" = 2 tokens
+```
+
+OpenAI pre-trained these merge rules on billions of texts. Common words like "the" = 1 token. Rare words like "pneumonoultramicroscopicsilicovolcanoconiosis" = many tokens.
+
+### Token caching in Redis
+
+Counting tokens is fast (~1ms), but we also cache the **total token count per conversation** in Redis to avoid summing all messages on every request:
+
+```
+When a message is added:
+  INCRBY "mem:tokens:conv-123" 42    ← Add 42 tokens to the running total
+  EXPIRE "mem:tokens:conv-123" 600   ← Cache valid for 10 minutes
+
+When checking if summarization is needed:
+  GET "mem:tokens:conv-123"          ← Returns "1847"
+  Is 1847 >= 4000 (threshold)?       ← No, don't summarize yet
+```
+
+---
+
+## 5. Vectors & Embeddings
+
+### What is an embedding?
+
+An **embedding** is a list of numbers (a vector) that represents the **meaning** of a text. Similar meanings produce similar numbers.
+
+```
+"The cat sat on the mat"     → [0.12, -0.45, 0.78, 0.33, ...]  (1536 numbers)
+"A kitten rested on a rug"   → [0.11, -0.44, 0.77, 0.34, ...]  (very similar!)
+"Stock market crashed today"  → [0.89, 0.23, -0.56, 0.12, ...]  (very different)
+```
+
+### Why 1536 numbers?
+
+OpenAI's `text-embedding-3-small` model maps text into a 1536-dimensional space. Each dimension captures some aspect of meaning (topic, sentiment, formality, etc.). More dimensions = more nuance.
+
+Think of it like coordinates:
+- **2D**: You can place a city on a map (latitude, longitude)
+- **1536D**: You can place a sentence in "meaning space" with incredible precision
+
+### How embeddings enable "memory recall"
+
+When the agent needs to remember something:
+
+```
+User asks: "What did we decide about the database?"
+
+Step 1: Convert the question to a vector
+  "What did we decide about the database?" → [0.34, 0.67, ...]
+
+Step 2: Find stored messages with similar vectors
+  Message from 3 days ago: "We decided to use PostgreSQL with pgvector"
+  → Vector: [0.33, 0.66, ...]
+  → Distance: 0.05 (very close! = very similar meaning)
+
+  Message from 2 days ago: "The weather is nice today"
+  → Vector: [0.89, -0.12, ...]
+  → Distance: 0.95 (far away = unrelated)
+
+Step 3: Return the closest matches
+  → "We decided to use PostgreSQL with pgvector" (most relevant)
+```
+
+### How we generate embeddings
+
+```typescript
+// src/embedding/embedding.service.ts
+async generateEmbedding(text: string): Promise<number[]> {
+  const response = await this.openai.embeddings.create({
+    model: 'text-embedding-3-small',  // OpenAI's embedding model
+    input: text,                       // The text to embed
+  });
+  return response.data[0].embedding;   // Returns array of 1536 numbers
+}
+```
+
+This calls OpenAI's API:
+```
+POST https://api.openai.com/v1/embeddings
+{
+  "model": "text-embedding-3-small",
+  "input": "We decided to use PostgreSQL"
+}
+
+Response:
+{
+  "data": [{
+    "embedding": [0.0023, -0.009, 0.0156, ...],  ← 1536 floats
+    "index": 0
+  }]
+}
+```
+
+---
+
+## 6. pgvector
+
+### What is pgvector?
+
+**pgvector** is a PostgreSQL extension that adds a new data type (`vector`) and operators for similarity search. Without it, PostgreSQL doesn't know how to store or compare vectors.
+
+### Why not just use a regular array?
+
+```sql
+-- Without pgvector: stored as double precision[] (regular array)
+-- No similarity operators, no indexing, no search capability
+SELECT * FROM embeddings ORDER BY ???;  -- Can't search by similarity!
+
+-- With pgvector: stored as vector(1536)
+-- Has similarity operators and can be indexed for fast search
+SELECT * FROM embeddings ORDER BY vector <=> '[0.1, 0.2, ...]'::vector;
+-- ↑ Returns rows ordered by cosine distance (most similar first)
+```
+
+### The `<=>` operator — Cosine Distance
+
+pgvector provides three distance operators:
+
+| Operator | Name | What It Measures |
+|----------|------|-----------------|
+| `<=>` | Cosine distance | Angle between vectors (we use this) |
+| `<->` | L2 distance | Straight-line distance |
+| `<#>` | Inner product | Dot product (negative) |
+
+We use **cosine distance** because it measures the *direction* of meaning, not the *magnitude*. This means short sentences and long sentences about the same topic will be close together.
+
+```
+Cosine Similarity:
+  1.0 = identical meaning
+  0.0 = completely unrelated
+ -1.0 = opposite meaning
+
+Cosine Distance = 1 - Cosine Similarity:
+  0.0 = identical (best match)
+  1.0 = unrelated
+  2.0 = opposite
+```
+
+### How our similarity search query works
+
+```sql
+-- src/embedding/embedding.service.ts → retrieve()
+SELECT
+  e.id AS embedding_id,
+  m.id AS message_id,
+  m.content,
+  m.token_count,
+  m.role,
+  m.created_at,
+  (e.vector <=> $1::vector) AS distance    -- Cosine distance
+FROM embeddings e
+JOIN messages m ON m.id = e.message_id      -- Link to actual message
+WHERE m.conversation_id = $2                -- Only this conversation
+  AND m.deleted_at IS NULL                  -- Skip soft-deleted
+ORDER BY distance ASC                       -- Closest first
+LIMIT 20                                   -- Top 20 candidates
+```
+
+Breaking it down:
+
+1. **`$1::vector`** — The query text's embedding, cast to pgvector type
+2. **`e.vector <=> $1::vector`** — Compute cosine distance between each stored vector and the query
+3. **`ORDER BY distance ASC`** — Smallest distance = most similar
+4. **`LIMIT 20`** — Get top 20 candidates (we'll filter by token budget after)
+
+### The migration that fixed our bug
+
+Initially, TypeORM created the column as `double precision[]` (regular PostgreSQL array). The `<=>` operator only works on `vector` type, so we fixed it:
+
+```sql
+-- Migration: fix-vector-column
+ALTER TABLE "embeddings" DROP COLUMN IF EXISTS "vector";
+ALTER TABLE "embeddings" ADD COLUMN "vector" vector(1536);
+-- Now <=> works correctly!
+```
+
+---
+
+## 7. Summarization
+
+### What is summarization?
+
+When a conversation gets too long (exceeds the token threshold), we compress the older messages into a short, structured summary.
+
+### Before vs After
+
+```
+BEFORE (500 tokens of raw messages):
+  [user]: I want to build a REST API
+  [assistant]: Sure! What framework would you like?
+  [user]: Let's use NestJS with TypeORM
+  [assistant]: Great choice. Should we add Redis?
+  [user]: Yes, for caching
+  [assistant]: I'll set up the project structure...
+  [user]: Also add health checks
+  [assistant]: Done. Here's the structure...
+
+AFTER (80 tokens summary):
+  {
+    "intent": "User wants to build a REST API with specific tech stack",
+    "decisions": ["Use NestJS + TypeORM", "Add Redis for caching"],
+    "open_tasks": ["Implement health checks"],
+    "context_notes": ["User prefers structured project setup"],
+    "content": "The user is building a REST API using NestJS and TypeORM
+               with Redis caching. Health checks are planned."
+  }
+```
+
+**Result:** 500 tokens → 80 tokens (84% compression!) while keeping all the important information.
+
+### How summarization is triggered
+
+```
+User sends a message
+  ↓
+Token count for conversation is incremented in Redis
+  INCRBY "mem:tokens:conv-123" 45    → Total: 4050
+  ↓
+Someone calls POST /memory/:conversationId/summarize
+  ↓
+Is 4050 >= 4000 (threshold)?  → YES
+  ↓
+Find all messages NOT yet summarized (after the last summary's to_message_id)
+  ↓
+Send to GPT-4o-mini with this prompt:
+  "You are a conversation summarizer. Given these messages,
+   produce a structured JSON summary with intent, decisions,
+   open_tasks, context_notes, and content."
+  ↓
+Parse the JSON response
+  ↓
+Save to summaries table:
+  conversation_id, intent, decisions, open_tasks, context_notes,
+  content, token_count, from_message_id, to_message_id
+  ↓
+Invalidate token count cache (Redis DEL)
+  ↓
+Done. Next retrieval will use the summary instead of raw messages.
+```
+
+### The summarization prompt
+
+```typescript
+const SUMMARIZATION_PROMPT = `You are a conversation summarizer...
+Given a block of conversation messages, produce a structured JSON summary:
+
+- "intent": User's primary goal
+- "decisions": Key decisions made (array)
+- "open_tasks": Pending/unresolved tasks (array)
+- "context_notes": Important details to remember (array)
+- "content": 2-4 sentence prose summary
+
+Respond ONLY with valid JSON.`;
+```
+
+We use `response_format: { type: 'json_object' }` to force GPT to output valid JSON every time.
+
+### Window-based summarization
+
+Each summary tracks which messages it covers:
+
+```
+Summary 1: from_message_id=msg-001, to_message_id=msg-050
+Summary 2: from_message_id=msg-051, to_message_id=msg-120
+Summary 3: from_message_id=msg-121, to_message_id=msg-200
+```
+
+When we need a new summary, we only process messages **after** the last summary's `to_message_id`. This avoids re-summarizing already summarized messages.
+
+---
+
+## 8. The Memory Retrieval Engine
+
+### What does it do?
+
+The retrieval engine is the **brain** of Mem_RAG. It takes a conversation ID and an optional search query, then assembles the best possible context from all three memory tiers — all within a token budget.
+
+### The retrieval flow (step by step)
+
+```
+Input: conversationId = "conv-123", query = "database schema decision"
+
+Step 1: Allocate token budget
+  Total budget: 3800 tokens (4000 - 200 safety buffer)
+  ├── STM:     1520 tokens (40%)
+  ├── Summary:  760 tokens (20%)
+  ├── Vector:  1140 tokens (30%)
+  └── System:   380 tokens (10%, reserved)
+
+Step 2: Retrieve from all three tiers IN PARALLEL
+  ┌─────────────────────────────────────────────────────┐
+  │                  Promise.all([                       │
+  │    stmService.retrieve(conv-123, "", 1520),         │
+  │    summarizationService.retrieve(conv-123, "", 760),│
+  │    embeddingService.retrieve(conv-123, query, 1140),│
+  │  ])                                                  │
+  └─────────────────────────────────────────────────────┘
+  ↓ parallel ↓                    ↓ parallel ↓
+
+  STM returns:           Summary returns:      Vector returns:
+  3 messages (450 tok)   1 summary (200 tok)   2 matches (380 tok)
+
+Step 3: Calculate surplus
+  STM:     used 450 / budget 1520 → surplus 1070
+  Summary: used 200 / budget 760  → surplus 560
+  Vector:  used 380 / budget 1140 → surplus 760
+  Total surplus: 2390 tokens unused
+
+Step 4: Redistribute surplus to vectors (most likely to have extra relevant content)
+  Re-query vectors with expanded budget: 380 + 2390 = 2770 tokens
+  → Vector now returns: 5 matches (980 tok)
+
+Step 5: Assemble final context
+  {
+    stm: [3 recent messages],            // 450 tokens
+    summaries: [1 compressed summary],    // 200 tokens
+    vectors: [5 semantic matches],        // 980 tokens
+    totalTokensUsed: 1630                 // Well within 3800 budget
+  }
+```
+
+### Why parallel retrieval?
+
+The three tiers are **independent** — STM reads from Redis, summaries read from PostgreSQL, vectors call OpenAI then query PostgreSQL. Running them in parallel cuts the latency from ~900ms to ~350ms:
+
+```
+Sequential:  STM(100ms) → Summary(200ms) → Vector(600ms) = 900ms
+Parallel:    STM(100ms) ─┐
+             Summary(200ms) ─┤ = 600ms (limited by slowest)
+             Vector(600ms) ──┘
+```
+
+### The formatted output
+
+For the AI agent, we format everything as a markdown string:
+
+```markdown
+## Previous Context
+The user is building a REST API with NestJS and TypeORM...
+
+## Relevant Past Messages
+[user] We decided to use PostgreSQL with pgvector for similarity search
+[assistant] Good choice. pgvector supports cosine distance operators...
+
+## Recent Conversation
+[user] Can you explain how the token budget works?
+[assistant] The budget is split across three tiers...
+```
+
+This gets injected directly into the LLM's system prompt or conversation history.
+
+---
+
+## 9. Token Budget System
+
+### What is a token budget?
+
+A fixed number of tokens that defines **how much context** the AI agent can receive. We split this budget across memory tiers so each gets a fair share.
+
+### Default budget allocation
+
+```
+Total threshold: 4000 tokens
+Safety buffer:    200 tokens (reserved to prevent overflow)
+Effective budget: 3800 tokens
+
+Distribution:
+┌────────────────────────────────────────────────┐
+│  STM (40%)   │ Summary (20%) │ Vector (30%)    │ System │
+│  1520 tokens │  760 tokens   │ 1140 tokens     │  380   │
+├──────────────┴───────────────┴─────────────────┴────────┤
+│              Total: 3800 tokens                         │
+└─────────────────────────────────────────────────────────┘
+```
+
+### Why these ratios?
+
+| Tier | Ratio | Reasoning |
+|------|-------|-----------|
+| **STM** | 40% | Recent messages are most important — they contain the current conversation flow |
+| **Vector** | 30% | Semantic search finds the most relevant past context |
+| **Summary** | 20% | Compressed history provides broad context |
+| **System** | 10% | Reserved for the system prompt ("You are a helpful assistant...") |
+
+### Surplus redistribution
+
+If STM only has 3 messages (450 tokens out of 1520), the unused 1070 tokens are redistributed to the vector tier, which can fetch more semantic search results. This ensures we never waste budget.
+
+```typescript
+// src/memory/memory-retrieval.service.ts
+const surplus = stmRemaining + summaryRemaining + vectorRemaining;
+
+if (surplus > 50) {
+  // Give surplus to vectors (most likely to have extra relevant content)
+  const extraVectors = await this.embeddingService.retrieve(
+    conversationId, query, vectorUsed + surplus,
+  );
+}
+```
+
+---
+
+## 10. Agent Sessions & State Machines
+
+### What is an agent session?
+
+A session tracks a **multi-step AI agent workflow**. For example:
+
+```
+Session: "Research and implement caching"
+Plan:
+  Step 0: Research NestJS caching options
+  Step 1: Write the caching service
+  Step 2: Run tests
+  Step 3: Deploy to staging
+```
+
+### What is a state machine?
+
+A **state machine** is a pattern where an object can only be in one "state" at a time, and can only move to specific other states via defined transitions.
+
+```
+Real-world example: A traffic light
+
+  🔴 RED  →  🟢 GREEN  →  🟡 YELLOW  →  🔴 RED
+
+  You can't go RED → YELLOW (that's not a valid transition)
+```
+
+### Our session state machine
+
+```
+   PENDING ──────→ RUNNING ──────→ COMPLETED
+                   │    ↑
+                   │    │ start
+                   ↓    │
+                  PAUSED
+                   │
+                   │ (can also start → RUNNING)
+                   │
+   RUNNING ──────→ FAILED ──────→ RECOVERING ──────→ RUNNING
+                                                      ↑
+                                                      │ start
+```
+
+### How it's enforced in code
+
+```typescript
+// src/agent-session/agent-session.service.ts
+const VALID_TRANSITIONS = {
+  PENDING:    [RUNNING, FAILED],
+  RUNNING:    [PAUSED, COMPLETED, FAILED],
+  PAUSED:     [RUNNING, FAILED],
+  COMPLETED:  [],              // Terminal state — no transitions out
+  FAILED:     [RECOVERING],
+  RECOVERING: [RUNNING, FAILED],
+};
+
+async transition(id, targetStatus) {
+  const session = await this.findOne(id);
+  const allowed = VALID_TRANSITIONS[session.status];
+
+  if (!allowed.includes(targetStatus)) {
+    throw new SessionStateException(
+      `Cannot transition from ${session.status} to ${targetStatus}`
+    );
+    // Returns 409 Conflict to the API caller
+  }
+
+  session.status = targetStatus;
+  return this.sessionRepo.save(session);
+}
+```
+
+If you try `PENDING → COMPLETED`, you get an error because a session must go through `RUNNING` first. This prevents invalid states and ensures the workflow is followed.
+
+---
+
+## 11. Distributed Locking
+
+### The problem
+
+Imagine two workers try to process the same session simultaneously:
+
+```
+Worker A: Read session → status = PENDING
+Worker B: Read session → status = PENDING
+Worker A: Update to RUNNING (worker_id = A)
+Worker B: Update to RUNNING (worker_id = B)  ← Overwrites A!
+```
+
+Now both workers think they own the session. Chaos.
+
+### The solution: Redis `SET NX EX`
+
+```typescript
+// src/agent-session/agent-session.service.ts
+async acquireLock(sessionId: string, workerId: string): Promise<boolean> {
+  const result = await this.redis.set(
+    `mem:session:lock:${sessionId}`,  // Key
+    workerId,                          // Value (who holds it)
+    'EX', 30,                          // Expires in 30 seconds
+    'NX',                              // Only set if key does NOT exist
+  );
+  return result === 'OK';  // true = you got the lock, false = someone else has it
+}
+```
+
+Breaking down `SET key value EX 30 NX`:
+
+| Flag | Meaning |
+|------|---------|
+| `EX 30` | Auto-expire after 30 seconds (prevents deadlocks if a worker crashes) |
+| `NX` | **Only set if the key doesn't exist** (atomic — no race conditions) |
+
+```
+Worker A: SET lock NX → "OK"    (got the lock!)
+Worker B: SET lock NX → null    (lock taken, try later)
+
+After 30 seconds: lock auto-expires
+Worker B: SET lock NX → "OK"    (now B can proceed)
+```
+
+### Worker heartbeats
+
+Workers ping Redis every 15 seconds to prove they're alive:
+
+```typescript
+async sendHeartbeat(workerId: string): Promise<void> {
+  await this.redis.set(
+    `mem:worker:heartbeat:${workerId}`,
+    Date.now().toString(),
+    'EX', 15,  // Expires in 15 seconds
+  );
+}
+
+async isWorkerAlive(workerId: string): Promise<boolean> {
+  return (await this.redis.exists(`mem:worker:heartbeat:${workerId}`)) === 1;
+}
+```
+
+If a worker stops sending heartbeats (crashed), the key expires and the system knows it's dead.
+
+---
+
+## 12. Optimistic Locking
+
+### What is it?
+
+**Optimistic locking** assumes conflicts are rare. Instead of locking before reading (pessimistic), it checks for conflicts when writing.
+
+### How it works
+
+TypeORM's `@VersionColumn` adds a version number to each row:
+
+```
+Read:   session.version = 3
+Modify: session.status = 'RUNNING'
+Save:   UPDATE sessions SET status='RUNNING' WHERE id='abc' AND version=3
+        → If version is still 3, success! Set version = 4
+        → If version changed (someone else updated), FAIL with error
+```
+
+```typescript
+// In the entity
+@VersionColumn()
+version: number;
+
+// In the service
+try {
+  return await this.sessionRepo.save(session);
+} catch (error) {
+  if (error.name === 'OptimisticLockVersionMismatchError') {
+    throw new OptimisticLockException(id);
+    // Returns 409 Conflict — caller should retry
+  }
+}
+```
+
+### Optimistic vs Distributed Locking
+
+| Feature | Optimistic Locking | Distributed Locking (Redis) |
+|---------|-------------------|---------------------------|
+| Where | PostgreSQL (version column) | Redis (SET NX) |
+| When | On every save | When claiming exclusive work |
+| Speed | Faster (no extra calls) | Slightly slower (Redis round-trip) |
+| Purpose | Prevent data corruption | Prevent duplicate processing |
+
+We use **both** — optimistic locking catches accidental concurrent saves, while distributed locking ensures only one worker processes a session.
+
+---
+
+## 13. Idempotency
+
+### What does idempotent mean?
+
+An operation is **idempotent** if doing it multiple times has the same effect as doing it once.
+
+```
+Idempotent:     SET x = 5     (do it 10 times, x is still 5)
+Not idempotent: x = x + 1    (do it 10 times, x is 10 higher)
+```
+
+### Why do we need it?
+
+If a worker crashes after logging a tool call but before acknowledging it, the system retries. Without idempotency, we'd get duplicate tool calls:
+
+```
+Worker: Log tool call "search-001"  → Saved!
+Worker: *crashes before ACK*
+Worker: *restarts, retries*
+Worker: Log tool call "search-001"  → Duplicate! (without idempotency)
+```
+
+### How we implement it
+
+Each tool call has a unique `idempotency_key`. If the key already exists, we return the existing record instead of creating a new one:
+
+```typescript
+// src/agent-session/agent-session.service.ts
+async logToolCall(sessionId: string, dto: LogToolCallDto): Promise<ToolCallLog> {
+  // Check if this exact tool call was already logged
+  const existing = await this.toolCallRepo.findOne({
+    where: { idempotency_key: dto.idempotency_key },
+  });
+  if (existing) return existing;  // Return existing — no duplicate!
+
+  // First time — create new record
+  const toolCall = this.toolCallRepo.create({ ... });
+  return this.toolCallRepo.save(toolCall);
+}
+```
+
+---
+
+## 14. BullMQ
+
+### What is BullMQ?
+
+**BullMQ** is a job queue built on Redis. It lets you process tasks asynchronously in the background instead of making the user wait.
+
+### How job queues work
+
+```
+Without a queue (synchronous):
+  User sends message → Generate embedding (600ms) → Respond to user
+  Total: 600ms (user waits)
+
+With a queue (asynchronous):
+  User sends message → Add "generate embedding" to queue → Respond to user
+  Total: 10ms (user gets instant response)
+
+  Meanwhile, in the background:
+  Queue worker picks up the job → Generate embedding (600ms) → Done
+```
+
+### How BullMQ uses Redis
+
+```
+Producer                     Redis                      Consumer (Worker)
+   │                           │                            │
+   │  LPUSH queue job-data     │                            │
+   │─────────────────────────>│                            │
+   │                           │                            │
+   │                           │  BRPOP queue (blocking)    │
+   │                           │<───────────────────────────│
+   │                           │  → returns job-data        │
+   │                           │───────────────────────────>│
+   │                           │                            │
+   │                           │           Process job...   │
+   │                           │                            │
+```
+
+### In our project
+
+BullMQ is installed (`@nestjs/bullmq`, `bullmq` packages) and ready for use. It can be activated for:
+- Background embedding generation (instead of blocking the API response)
+- Scheduled summarization checks
+- Batch processing of messages
+
+Currently, operations run synchronously, but the infrastructure is in place for scaling.
+
+---
+
+## 15. TypeORM & Migrations
+
+### What is TypeORM?
+
+**TypeORM** is an Object-Relational Mapper. It lets you define database tables as TypeScript classes and interact with them using JavaScript instead of writing SQL.
+
+```typescript
+// This TypeScript class...
+@Entity('messages')
+class Message {
+  @Column({ type: 'text' })
+  content: string;
+
+  @Column({ type: 'int' })
+  token_count: number;
+}
+
+// ...maps to this SQL table:
+// CREATE TABLE messages (
+//   content text,
+//   token_count integer
+// );
+```
+
+### What are migrations?
+
+Migrations are **versioned changes** to your database schema. Instead of manually running `ALTER TABLE`, you write migration files that can be applied (and rolled back) in order.
+
+```
+Migration 1: Create tables (conversations, messages, embeddings, ...)
+Migration 2: Fix vector column type (double precision[] → vector(1536))
+```
+
+### Migration commands
+
+```bash
+# Generate a migration from entity changes (auto-detects differences)
+npm run migration:generate -- src/database/migrations/my-change
+
+# Apply all pending migrations
+npm run migration:up:dev
+
+# Revert the last migration
+npm run migration:down:dev
+
+# Show which migrations have been applied
+npm run migration:show:dev
+```
+
+### Why migrations matter
+
+Without migrations:
+- Developer A adds a column on their machine
+- Developer B doesn't know about it
+- Production still has the old schema
+- Everything breaks
+
+With migrations:
+- Change is recorded in a file
+- `migration:up:dev` applies it everywhere
+- Tracked in the `migrations` table in PostgreSQL
+
+---
+
+## 16. Observability
+
+### What is observability?
+
+The ability to understand what your system is doing **from the outside**. Three pillars:
+
+### 1. Logging (Winston)
+
+**What:** Structured log messages with levels (error, warn, info, debug).
+
+**Why:** When something goes wrong at 3 AM, logs tell you what happened.
+
+```typescript
+this.logger.log('Summarized 50 messages for conversation conv-123');
+this.logger.error('Failed to generate embedding: OpenAI rate limit exceeded');
+```
+
+In production, logs output as JSON for easy parsing by tools like ELK or Datadog:
+```json
+{"level":"error","message":"Failed to generate embedding","timestamp":"2026-03-11T10:00:00Z"}
+```
+
+### 2. Metrics (Prometheus + prom-client)
+
+**What:** Numbers that track system behavior over time.
+
+**Why:** Dashboards and alerts. "Is latency increasing? Are error rates up?"
+
+```
+GET /metrics returns:
+  http_requests_total{method="POST",path="/conversations",status="201"} 142
+  http_request_duration_seconds_bucket{le="0.1"} 130
+  http_request_duration_seconds_bucket{le="0.5"} 140
+  http_request_duration_seconds_bucket{le="1.0"} 142
+  process_resident_memory_bytes 85000192
+```
+
+These numbers get scraped by Prometheus every 15 seconds and displayed in Grafana dashboards.
+
+### 3. Health Checks (@nestjs/terminus)
+
+**What:** Simple endpoints that report if the system is healthy.
+
+**Why:** Kubernetes, load balancers, and monitoring tools need to know if the service can handle requests.
+
+```
+GET /health
+{
+  "status": "ok",
+  "info": {
+    "postgres": { "status": "up" },
+    "redis": { "status": "up" }
+  }
+}
+```
+
+If PostgreSQL goes down:
+```
+GET /health → 503 Service Unavailable
+{
+  "status": "error",
+  "error": {
+    "postgres": { "status": "down", "message": "Connection refused" }
+  }
+}
+```
+
+Kubernetes sees 503 → stops sending traffic → restarts the pod.
+
+### Request tracking
+
+Every HTTP request gets a unique **Request ID** (via middleware):
+
+```
+Request comes in:
+  → Middleware assigns X-Request-ID: "req-abc-123"
+  → All logs for this request include "req-abc-123"
+  → Response header includes X-Request-ID: "req-abc-123"
+
+If a user reports a bug:
+  "I got an error, request ID is req-abc-123"
+  → Search logs for req-abc-123 → see exactly what happened
+```
+
+---
+
+## 17. Complete Data Flow Walkthrough
+
+### Scenario: User sends a message, then the agent retrieves context
+
+#### Phase 1: Message Storage
+
+```
+1. User sends POST /conversations/conv-123/messages
+   Body: { role: "user", content: "How should we handle auth?", token_count: 0 }
+
+2. ConversationService.addMessage() is called
+
+3. Token counting:
+   - token_count is 0, so auto-calculate
+   - tokenCounter.countTokens("How should we handle auth?") → 8 tokens
+   - tokenCounter.incrementConversationTokenCount("conv-123", 8)
+     → Redis INCRBY "mem:tokens:conv-123" 8
+
+4. Save to PostgreSQL:
+   INSERT INTO messages (conversation_id, role, content, token_count)
+   VALUES ('conv-123', 'user', 'How should we handle auth?', 8)
+
+5. Push to STM (Redis):
+   RPUSH "mem:stm:conv-123" '{"id":"msg-456","role":"user","content":"How should...","token_count":8}'
+   LTRIM "mem:stm:conv-123" -10 -1
+   EXPIRE "mem:stm:conv-123" 86400
+
+6. Return 201 Created with the saved message
+```
+
+#### Phase 2: Context Retrieval
+
+```
+1. Agent calls GET /memory/conv-123/context?query=authentication
+
+2. MemoryRetrievalService.retrieveContext() is called
+
+3. Allocate budget:
+   { stm: 1520, summary: 760, vector: 1140, system: 380, total: 3800 }
+
+4. Retrieve from all tiers in parallel:
+
+   STM (Redis):
+   → LRANGE "mem:stm:conv-123" 0 -1
+   → Returns last 10 messages
+   → Walk newest-first, collect within 1520 token budget
+   → Result: 5 messages, 620 tokens
+
+   Summaries (PostgreSQL):
+   → SELECT * FROM summaries WHERE conversation_id = 'conv-123' ORDER BY created_at DESC
+   → Walk newest-first, collect within 760 token budget
+   → Result: 1 summary, 180 tokens
+
+   Vectors (OpenAI + PostgreSQL):
+   → Generate embedding for "authentication" via OpenAI API
+   → SELECT ... FROM embeddings e JOIN messages m ... WHERE ... ORDER BY (e.vector <=> $1::vector) LIMIT 20
+   → Walk results, collect within 1140 token budget
+   → Result: 3 semantic matches, 340 tokens
+
+5. Redistribute surplus:
+   Unused: (1520-620) + (760-180) + (1140-340) = 2280 tokens
+   → Re-query vectors with expanded budget → gets 2 more matches
+
+6. Return assembled context:
+   {
+     stm: [...5 recent messages...],
+     summaries: [...1 summary...],
+     vectors: [...5 semantic matches...],
+     totalTokensUsed: 1540,
+     allocation: { stm: 1520, summary: 760, vector: 1140, ... }
+   }
+
+7. Agent uses this context in its next LLM call:
+   "Based on previous decisions and recent conversation, recommend auth strategy..."
+```
+
+---
+
+## 18. Glossary
+
+| Term | Definition |
+|------|-----------|
+| **BPE** | Byte Pair Encoding — algorithm used by tiktoken to split text into tokens |
+| **BullMQ** | Redis-based job queue for async background processing |
+| **Cosine Distance** | Measure of angle between two vectors; 0 = identical, 2 = opposite |
+| **Context Window** | Maximum amount of text an LLM can process at once |
+| **Embedding** | A list of numbers (vector) representing the meaning of a text |
+| **Idempotent** | Operation that produces the same result no matter how many times it's called |
+| **LLM** | Large Language Model (GPT-4, Claude, etc.) |
+| **Migration** | Versioned database schema change |
+| **NX (Redis)** | "Not eXists" flag — only perform the operation if the key doesn't exist |
+| **Optimistic Locking** | Check for conflicts when writing, not when reading |
+| **ORM** | Object-Relational Mapper — maps database tables to code objects |
+| **pgvector** | PostgreSQL extension for vector storage and similarity search |
+| **Pipeline (Redis)** | Batch multiple Redis commands into a single network round-trip |
+| **RAG** | Retrieval-Augmented Generation — enhancing LLM responses with retrieved data |
+| **Sliding Window** | Fixed-size buffer where new items push out old items |
+| **State Machine** | Pattern where an object has defined states and valid transitions |
+| **STM** | Short-Term Memory — Redis-cached recent messages |
+| **Surplus Redistribution** | Unused token budget from one tier given to another |
+| **Tiktoken** | OpenAI's tokenizer library for accurate token counting |
+| **Token** | Smallest unit of text an LLM processes (roughly 3/4 of a word) |
+| **Token Budget** | Fixed number of tokens allocated for context assembly |
+| **TTL** | Time To Live — how long before a Redis key auto-expires |
+| **TypeORM** | TypeScript ORM with migration support |
+| **Vector** | List of numbers representing a point in multi-dimensional space |
+| **`<=>`** | pgvector operator for cosine distance between two vectors |
+
+---
+
+*Generated for Mem_RAG v0.0.1 — Last updated: March 2026*

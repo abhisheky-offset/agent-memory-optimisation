@@ -107,14 +107,16 @@ When the agent needs context, Mem_RAG **assembles the best possible context** fr
 | TypeScript | 5.x | Type-safe development |
 | PostgreSQL | 15+ | Primary database (conversations, messages, summaries) |
 | pgvector | 0.5+ | Vector similarity search extension |
-| Redis | 7+ | Cache (STM), distributed locks, session state |
+| Redis | 7+ | Cache (STM), distributed locks, session state, cost tracking |
 | TypeORM | 0.3.x | ORM with migrations |
 | BullMQ | 5.x | Async job queues |
-| OpenAI API | — | Embedding generation (text-embedding-3-small) |
+| Ollama | 0.5+ | Local LLM runtime (chat, embeddings, vision) |
 | Tiktoken | 1.x | Accurate token counting |
 | Winston | 3.x | Structured logging |
 | Prometheus | — | Metrics & monitoring |
-| Swagger | — | API documentation UI |
+| pdf-parse | 2.x | PDF document parsing |
+| mammoth | — | DOCX document parsing |
+| xlsx (SheetJS) | — | Spreadsheet parsing (CSV/XLSX) |
 
 ---
 
@@ -125,14 +127,117 @@ When the agent needs context, Mem_RAG **assembles the best possible context** fr
 - **Node.js** >= 18
 - **PostgreSQL** >= 15 with **pgvector** extension enabled
 - **Redis** >= 7
-- **OpenAI API key** (for embedding generation)
+- **Ollama** — Local LLM runtime (replaces OpenAI API dependency)
 
-### Installation
+### Step 1: Install System Dependencies
+
+#### PostgreSQL + pgvector
+
+```bash
+# Ubuntu/Debian
+sudo apt update
+sudo apt install postgresql postgresql-contrib
+
+# Install pgvector extension
+sudo apt install postgresql-15-pgvector
+# OR build from source:
+# git clone https://github.com/pgvector/pgvector.git
+# cd pgvector && make && sudo make install
+
+# Create database and user
+sudo -u postgres psql -c "CREATE USER mem_rag WITH PASSWORD 'mem_rag_secret';"
+sudo -u postgres psql -c "CREATE DATABASE mem_rag OWNER mem_rag;"
+sudo -u postgres psql -U mem_rag -d mem_rag -c "CREATE EXTENSION IF NOT EXISTS vector;"
+```
+
+#### Redis
+
+```bash
+# Ubuntu/Debian
+sudo apt install redis-server
+sudo systemctl enable redis-server
+sudo systemctl start redis-server
+
+# Verify
+redis-cli ping
+# Should return: PONG
+```
+
+#### Ollama (Local LLM Runtime)
+
+```bash
+# Install Ollama
+curl -fsSL https://ollama.com/install.sh | sh
+
+# Verify installation
+ollama --version
+
+# Start Ollama service (runs on http://localhost:11434)
+ollama serve
+# Note: On systemd systems, Ollama may auto-start as a service after install
+```
+
+### Step 2: Download AI Models
+
+Ollama runs AI models locally on your machine. You need to pull the required models before starting the application.
+
+#### Required Models (must have)
+
+```bash
+# Chat model — main reasoning/conversation model (4.9 GB)
+ollama pull llama3.1:latest
+
+# Embedding model — for vector search and semantic similarity (274 MB)
+ollama pull nomic-embed-text:latest
+```
+
+#### Optional: Vision Model (for image ingestion)
+
+```bash
+# Vision model — generates text descriptions from images (4.7 GB)
+ollama pull llava:latest
+```
+
+#### Optional: Lightweight Models (for multi-agent / resource-constrained systems)
+
+If you plan to use the multi-agent system or want faster responses for simple tasks, consider these lightweight alternatives:
+
+| Model | Size | Best For | Command |
+|-------|------|----------|---------|
+| **phi3:mini** (3B) | ~2.2 GB | Reasoning, planning, structured output | `ollama pull phi3:mini` |
+| **gemma3:1b** (1B) | ~815 MB | Fast classification, routing, simple tasks | `ollama pull gemma3:1b` |
+| **qwen2.5:3b** (3B) | ~1.9 GB | Multilingual, math reasoning | `ollama pull qwen2.5:3b` |
+| **codegemma:2b** (2B) | ~1.6 GB | Code generation, code analysis | `ollama pull codegemma:2b` |
+| **starcoder2:3b** (3B) | ~1.7 GB | Pure code tasks | `ollama pull starcoder2:3b` |
+| **deepseek-r1:8b** (8B) | ~4.9 GB | Complex chain-of-thought reasoning | `ollama pull deepseek-r1:8b` |
+
+**Recommended minimum for multi-agent:**
+```bash
+ollama pull phi3:mini     # ~2.2 GB — good all-rounder for sub-agents
+ollama pull gemma3:1b     # ~815 MB — ultra-fast for routing/classification
+```
+
+#### Verify Models
+
+```bash
+# List all downloaded models
+ollama list
+
+# Expected output (minimum):
+# NAME                       SIZE
+# llama3.1:latest            4.9 GB
+# nomic-embed-text:latest    274 MB
+
+# Test a model
+ollama run llama3.1:latest "Say hello in one sentence"
+```
+
+### Step 3: Install & Run the Application
 
 ```bash
 # 1. Clone the repository
 git clone <repo-url>
-cd Mem_RAG
+cd mem_rag_backend
 
 # 2. Install dependencies
 npm install
@@ -141,25 +246,40 @@ npm install
 cp .env.example .env
 # Edit .env with your credentials (see Section 4)
 
-# 4. Enable pgvector in PostgreSQL
+# 4. Enable pgvector in PostgreSQL (if not done in Step 1)
 psql -U mem_rag -d mem_rag -c "CREATE EXTENSION IF NOT EXISTS vector;"
 
-# 5. Run database migrations
-npm run migration:up:dev
-
-# 6. Start development server
+# 5. Start development server (auto-syncs database schema)
 npm run start:dev
 ```
 
 ### Verify Installation
 
 ```bash
-# Health check (should return status: "ok")
+# Health check
 curl http://localhost:3000/health
+# Expected: {"success": true, "message": "...", "data": {"status": "ok", ...}}
 
-# Swagger UI
-open http://localhost:3000/api/docs
+# Test Ollama connectivity
+curl http://localhost:11434/api/tags
+# Should list your downloaded models
+
+# Test chat endpoint
+curl -X POST http://localhost:3000/conversations \
+  -H "Content-Type: application/json" \
+  -d '{"agent_id": "test-agent"}'
 ```
+
+### Disk & Memory Requirements
+
+| Setup | Disk Space | RAM (minimum) | RAM (recommended) |
+|-------|-----------|---------------|-------------------|
+| **Minimum** (llama3.1 + nomic-embed-text) | ~5.2 GB | 8 GB | 16 GB |
+| **With vision** (+ llava) | ~10 GB | 12 GB | 16 GB |
+| **Multi-agent** (+ phi3:mini + gemma3:1b) | ~13 GB | 16 GB | 32 GB |
+| **Full suite** (all optional models) | ~20 GB | 16 GB | 32 GB |
+
+> **Note:** Ollama loads only one model at a time into memory by default, swapping as needed. Concurrent multi-model usage requires more RAM.
 
 ---
 
@@ -178,8 +298,11 @@ Create a `.env` file from `.env.example`:
 | `POSTGRES_DB` | `mem_rag` | Database name |
 | `REDIS_HOST` | `localhost` | Redis host |
 | `REDIS_PORT` | `6379` | Redis port |
-| `OPENAI_API_KEY` | — | **Required.** Your OpenAI API key |
-| `OPENAI_EMBEDDING_MODEL` | `text-embedding-3-small` | Embedding model |
+| `OLLAMA_BASE_URL` | `http://localhost:11434` | Ollama API base URL |
+| `OLLAMA_CHAT_MODEL` | `llama3.1:latest` | Chat/reasoning model |
+| `OLLAMA_EMBEDDING_MODEL` | `nomic-embed-text:latest` | Embedding model |
+| `OLLAMA_VISION_MODEL` | `llava:latest` | Vision model (for image ingestion) |
+| `ROUTER_CONFIDENCE_THRESHOLD` | `0.6` | Minimum confidence for conditional router classification |
 | `TOKEN_THRESHOLD` | `4000` | Token count triggering summarization |
 | `TOKEN_SAFETY_BUFFER` | `200` | Reserved tokens for safety margin |
 | `STM_WINDOW_SIZE` | `10` | Number of recent messages kept in STM |

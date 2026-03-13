@@ -8,6 +8,9 @@ import {
   Summary,
   AgentSession,
   ToolCallLog,
+  ApprovalRequest,
+  AuditReview,
+  StrategicDirective,
 } from './entities';
 
 const entities = [
@@ -17,6 +20,9 @@ const entities = [
   Summary,
   AgentSession,
   ToolCallLog,
+  ApprovalRequest,
+  AuditReview,
+  StrategicDirective,
 ];
 
 @Module({

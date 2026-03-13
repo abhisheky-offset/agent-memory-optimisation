@@ -8,6 +8,8 @@ import {
 } from '../memory/memory-retrieval.service';
 import { TokenCounterService } from '../token-counter/token-counter.service';
 import { EmbeddingService } from '../embedding/embedding.service';
+import { ConditionalRouterService } from '../router/conditional-router.service';
+import { RouteType, RouteDecision } from '../router/route-type.enum';
 import { Message } from '../database/entities/message.entity';
 import { ChatMessageDto } from './dto/chat-message.dto';
 
@@ -16,9 +18,27 @@ const DEFAULT_SYSTEM_PROMPT =
   'to give informed, accurate responses. If context is provided, reference it when relevant. ' +
   'Be concise but thorough.';
 
+const DIRECT_SYSTEM_PROMPT =
+  'You are a helpful AI assistant. Respond directly and concisely to the user. ' +
+  'No prior conversation context is needed for this message.';
+
+const SUMMARIZE_SYSTEM_PROMPT =
+  'You are a helpful AI assistant. The user is asking for a summary of the conversation. ' +
+  'Use the provided conversation context to generate a clear, structured summary. ' +
+  'Highlight key topics, decisions, and any open items.';
+
+const CLARIFY_SYSTEM_PROMPT =
+  'You are a helpful AI assistant. The user\'s message is unclear or ambiguous. ' +
+  'Politely ask for clarification while suggesting what you think they might be asking about.';
+
 export interface ChatResponse {
   user_message: Message;
   assistant_message: Message;
+  route: {
+    type: RouteType;
+    confidence: number;
+    reasoning: string;
+  };
   memory_used: {
     stm_count: number;
     summary_count: number;
@@ -39,6 +59,7 @@ export class ChatService {
     private readonly memoryService: MemoryRetrievalService,
     private readonly tokenCounter: TokenCounterService,
     private readonly embeddingService: EmbeddingService,
+    private readonly router: ConditionalRouterService,
     private readonly configService: ConfigService,
   ) {
     this.ollamaBaseUrl = this.configService.get<string>(
@@ -67,7 +88,7 @@ export class ChatService {
       },
     );
 
-    // 2. Generate embedding for user message (for future vector retrieval)
+    // 2. Generate embedding for user message (fire-and-forget)
     this.embeddingService
       .store(conversationId, {
         id: userMessage.id,
@@ -81,39 +102,39 @@ export class ChatService {
         this.logger.warn(`Embedding generation failed: ${err.message}`),
       );
 
-    // 3. Retrieve memory context (3-tier)
+    // 3. Route the query
+    const routeDecision = await this.router.classify(dto.content);
+
+    // 4. Process based on route
+    let assistantContent: string;
     let memoryContext: MemoryContext;
-    try {
-      memoryContext = await this.memoryService.retrieveContext(
-        conversationId,
-        dto.content,
-      );
-    } catch (err) {
-      this.logger.warn(
-        `Memory retrieval failed, proceeding without context: ${err.message}`,
-      );
-      memoryContext = {
-        stm: [],
-        summaries: [],
-        vectors: [],
-        allocation: this.tokenCounter.allocateBudget(),
-        totalTokensUsed: 0,
-      };
+
+    switch (routeDecision.route) {
+      case RouteType.DIRECT:
+        ({ assistantContent, memoryContext } = await this.handleDirect(dto));
+        break;
+
+      case RouteType.SUMMARIZE:
+        ({ assistantContent, memoryContext } = await this.handleSummarize(
+          conversationId,
+          dto,
+        ));
+        break;
+
+      case RouteType.CLARIFY:
+        ({ assistantContent, memoryContext } = await this.handleClarify(dto));
+        break;
+
+      case RouteType.RAG:
+      default:
+        ({ assistantContent, memoryContext } = await this.handleRag(
+          conversationId,
+          dto,
+        ));
+        break;
     }
 
-    // 4. Build prompt with memory context
-    const systemPrompt = dto.system_prompt || DEFAULT_SYSTEM_PROMPT;
-    const messages = this.buildPromptMessages(
-      systemPrompt,
-      memoryContext,
-      dto.content,
-    );
-
-    // 5. Call Ollama (Llama 3.1)
-    const temperature = dto.temperature ?? 0.7;
-    const assistantContent = await this.callOllama(messages, temperature);
-
-    // 6. Save assistant message
+    // 5. Save assistant message
     const assistantTokenCount = this.tokenCounter.countTokens(assistantContent);
     const assistantMessage = await this.conversationService.addMessage(
       conversationId,
@@ -121,11 +142,15 @@ export class ChatService {
         role: 'assistant' as any,
         content: assistantContent,
         token_count: assistantTokenCount,
-        metadata: { source: 'ollama', model: this.chatModel },
+        metadata: {
+          source: 'ollama',
+          model: this.chatModel,
+          route: routeDecision.route,
+        },
       },
     );
 
-    // 7. Generate embedding for assistant message
+    // 6. Generate embedding for assistant message (fire-and-forget)
     this.embeddingService
       .store(conversationId, {
         id: assistantMessage.id,
@@ -139,7 +164,7 @@ export class ChatService {
         this.logger.warn(`Embedding generation failed: ${err.message}`),
       );
 
-    // 8. Check if summarization is needed
+    // 7. Check if summarization is needed
     let summarizationTriggered = false;
     try {
       summarizationTriggered =
@@ -156,6 +181,11 @@ export class ChatService {
     return {
       user_message: userMessage,
       assistant_message: assistantMessage,
+      route: {
+        type: routeDecision.route,
+        confidence: routeDecision.confidence,
+        reasoning: routeDecision.reasoning,
+      },
       memory_used: {
         stm_count: memoryContext.stm.length,
         summary_count: memoryContext.summaries.length,
@@ -166,6 +196,128 @@ export class ChatService {
     };
   }
 
+  // ─── Route Handlers ──────────────────────────────────────
+
+  /**
+   * DIRECT: No memory retrieval — just answer the question directly.
+   */
+  private async handleDirect(
+    dto: ChatMessageDto,
+  ): Promise<{ assistantContent: string; memoryContext: MemoryContext }> {
+    const systemPrompt = dto.system_prompt || DIRECT_SYSTEM_PROMPT;
+    const messages = [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: dto.content },
+    ];
+
+    const temperature = dto.temperature ?? 0.7;
+    const assistantContent = await this.callOllama(messages, temperature);
+
+    return {
+      assistantContent,
+      memoryContext: this.emptyMemoryContext(),
+    };
+  }
+
+  /**
+   * RAG: Full memory retrieval pipeline — STM + summaries + vector search.
+   */
+  private async handleRag(
+    conversationId: string,
+    dto: ChatMessageDto,
+  ): Promise<{ assistantContent: string; memoryContext: MemoryContext }> {
+    let memoryContext: MemoryContext;
+    try {
+      memoryContext = await this.memoryService.retrieveContext(
+        conversationId,
+        dto.content,
+      );
+    } catch (err) {
+      this.logger.warn(
+        `Memory retrieval failed, proceeding without context: ${err.message}`,
+      );
+      memoryContext = this.emptyMemoryContext();
+    }
+
+    const systemPrompt = dto.system_prompt || DEFAULT_SYSTEM_PROMPT;
+    const messages = this.buildPromptMessages(
+      systemPrompt,
+      memoryContext,
+      dto.content,
+    );
+
+    const temperature = dto.temperature ?? 0.7;
+    const assistantContent = await this.callOllama(messages, temperature);
+
+    return { assistantContent, memoryContext };
+  }
+
+  /**
+   * SUMMARIZE: Retrieve full context and ask LLM to summarize.
+   */
+  private async handleSummarize(
+    conversationId: string,
+    dto: ChatMessageDto,
+  ): Promise<{ assistantContent: string; memoryContext: MemoryContext }> {
+    let memoryContext: MemoryContext;
+    try {
+      memoryContext = await this.memoryService.retrieveContext(
+        conversationId,
+        dto.content,
+      );
+    } catch (err) {
+      this.logger.warn(
+        `Memory retrieval failed for summarize: ${err.message}`,
+      );
+      memoryContext = this.emptyMemoryContext();
+    }
+
+    const systemPrompt = dto.system_prompt || SUMMARIZE_SYSTEM_PROMPT;
+    const messages = this.buildPromptMessages(
+      systemPrompt,
+      memoryContext,
+      dto.content,
+    );
+
+    const temperature = dto.temperature ?? 0.3; // Lower temperature for summaries
+    const assistantContent = await this.callOllama(messages, temperature);
+
+    return { assistantContent, memoryContext };
+  }
+
+  /**
+   * CLARIFY: No memory retrieval — ask the user for clarification.
+   */
+  private async handleClarify(
+    dto: ChatMessageDto,
+  ): Promise<{ assistantContent: string; memoryContext: MemoryContext }> {
+    const systemPrompt = dto.system_prompt || CLARIFY_SYSTEM_PROMPT;
+    const messages = [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: dto.content },
+    ];
+
+    const temperature = dto.temperature ?? 0.5;
+    const assistantContent = await this.callOllama(messages, temperature);
+
+    return {
+      assistantContent,
+      memoryContext: this.emptyMemoryContext(),
+    };
+  }
+
+  // ─── Helpers ─────────────────────────────────────────────
+
+  private emptyMemoryContext(): MemoryContext {
+    return {
+      stm: [],
+      summaries: [],
+      vectors: [],
+      allocation: this.tokenCounter.allocateBudget(),
+      totalTokensUsed: 0,
+    };
+  }
+
   private buildPromptMessages(
     systemPrompt: string,
     memory: MemoryContext,
@@ -173,17 +325,14 @@ export class ChatService {
   ): Array<{ role: string; content: string }> {
     const messages: Array<{ role: string; content: string }> = [];
 
-    // System prompt with memory context
     let system = systemPrompt;
 
-    // Append summaries as context
     if (memory.summaries.length > 0) {
       system +=
         '\n\n## Previous Context (Summaries)\n' +
         memory.summaries.map((s) => s.content).join('\n\n');
     }
 
-    // Append vector search results as relevant context
     if (memory.vectors.length > 0) {
       system +=
         '\n\n## Relevant Past Messages\n' +
@@ -192,12 +341,10 @@ export class ChatService {
 
     messages.push({ role: 'system', content: system });
 
-    // Add recent conversation from STM as context
     for (const msg of memory.stm) {
       messages.push({ role: 'user', content: msg.content });
     }
 
-    // Add the current user message
     messages.push({ role: 'user', content: userMessage });
 
     return messages;
@@ -216,7 +363,7 @@ export class ChatService {
           stream: false,
           options: { temperature },
         },
-        { timeout: 1000000 }, // 10 min timeout for local model
+        { timeout: 1000000 },
       );
 
       return response.data.message?.content ?? '';

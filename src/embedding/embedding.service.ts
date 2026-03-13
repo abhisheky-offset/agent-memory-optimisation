@@ -123,7 +123,24 @@ export class EmbeddingService implements IMemoryTierProvider {
     query: string,
     tokenBudget: number,
   ): Promise<IMemoryResult[]> {
-    const queryVector = await this.generateEmbedding(query);
+    // Skip vector search if no query provided or budget is zero
+    if (!query || !query.trim() || tokenBudget <= 0) {
+      return [];
+    }
+
+    let queryVector: number[];
+    try {
+      queryVector = await this.generateEmbedding(query);
+    } catch (error) {
+      this.logger.warn(`Embedding generation failed for vector retrieval: ${error}`);
+      return [];
+    }
+
+    if (!queryVector || !Array.isArray(queryVector)) {
+      this.logger.warn('generateEmbedding returned invalid result, skipping vector retrieval');
+      return [];
+    }
+
     const vectorStr = `[${queryVector.join(',')}]`;
 
     // Cosine similarity search: fetch candidates ordered by distance
