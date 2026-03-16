@@ -92,6 +92,10 @@ export class SummarizationService implements IMemoryTierProvider {
         source: MemoryTier.SUMMARY,
         token_count: summary.token_count,
         timestamp: summary.created_at,
+        intent: summary.intent,
+        decisions: summary.decisions,
+        open_tasks: summary.open_tasks,
+        context_notes: summary.context_notes,
       });
 
       remaining -= summary.token_count;

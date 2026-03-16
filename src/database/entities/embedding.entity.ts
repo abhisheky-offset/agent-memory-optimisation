@@ -18,7 +18,7 @@ export class Embedding extends BaseEntity {
   })
   vector: number[];
 
-  @Column({ default: 'text-embedding-3-small' })
+  @Column({ default: 'nomic-embed-text' })
   model: string;
 
   @OneToOne(() => Message, (message) => message.embedding, {

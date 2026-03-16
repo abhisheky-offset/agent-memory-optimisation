@@ -5,7 +5,13 @@
       "Bash(node -e \"const p = require\\(''pdf-parse''\\); console.log\\(Object.keys\\(p\\)\\)\")",
       "Bash(node -e \"const {PDFParse} = require\\(''pdf-parse''\\); console.log\\(typeof PDFParse\\)\")",
       "Bash(node -e \":*)",
-      "WebSearch"
+      "WebSearch",
+      "Bash(grep -r \"1536\\\\|nomic-embed\\\\|text-embedding\\\\|EMBEDDING_DIMENSION\" /home/solguruz-22/Desktop/employee/quarterly/mem_rag_backend/src --include=*.ts --include=*.js --include=*.sql)",
+      "Bash(grep -r OPENAI /home/solguruz-22/Desktop/employee/quarterly/mem_rag_backend/src --include=*.ts --include=*.js)",
+      "Bash(grep -r \"embedding.*model\\\\|EMBEDDING_MODEL\" /home/solguruz-22/Desktop/employee/quarterly/mem_rag_backend/src --include=*.ts -n)",
+      "Bash(grep -l \"embedding\\\\|vector\\\\|1536\\\\|text-embedding\" /home/solguruz-22/Desktop/employee/quarterly/mem_rag_backend/src/data-source/*.ts)",
+      "Bash(grep -r \"gpt-4o\\\\|llama3\" /home/solguruz-22/Desktop/employee/quarterly/mem_rag_backend/src --include=*.ts -n)",
+      "Bash(grep -r \"ada\\\\|embedding\" /home/solguruz-22/Desktop/employee/quarterly/mem_rag_backend/src --include=*.ts)"
     ]
   }
 }

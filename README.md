@@ -90,9 +90,9 @@ When the agent needs context, Mem_RAG **assembles the best possible context** fr
               ┌───────────┼─────────┼───────────────┼──────────────┐
               │           ▼         ▼               ▼              │
               │  ┌──────────┐  ┌───────────┐  ┌─────────────────┐  │
-              │  │  Redis   │  │PostgreSQL │  │ OpenAI API      │  │
-              │  │(STM,Lock │  │(Messages, │  │(text-embedding- │  │
-              │  │ Sessions)│  │Summaries, │  │ 3-small)        │  │
+              │  │  Redis   │  │PostgreSQL │  │ Ollama (Local)  │  │
+              │  │(STM,Lock │  │(Messages, │  │(nomic-embed-    │  │
+              │  │ Sessions)│  │Summaries, │  │ text, llama3.1) │  │
               │  └──────────┘  │Embeddings)│  └─────────────────┘  │
               │                └───────────┘                       │
               │                  External Services                 │
@@ -191,12 +191,17 @@ ollama pull llama3.1:latest
 ollama pull nomic-embed-text:latest
 ```
 
-#### Optional: Vision Model (for image ingestion)
+#### Required for Image Features: Vision Model
 
 ```bash
-# Vision model — generates text descriptions from images (4.7 GB)
+# Vision model — image description, OCR text extraction, and full analysis (4.7 GB)
 ollama pull llava:latest
 ```
+
+The vision model powers three image ingestion modes:
+- **Describe** (`/ingest/image`) — Visual content description
+- **OCR** (`/ingest/image/ocr`) — Text extraction from images
+- **Full** (`/ingest/image/full`) — Combined OCR + description
 
 #### Optional: Lightweight Models (for multi-agent / resource-constrained systems)
 
@@ -303,8 +308,8 @@ Create a `.env` file from `.env.example`:
 | `OLLAMA_EMBEDDING_MODEL` | `nomic-embed-text:latest` | Embedding model |
 | `OLLAMA_VISION_MODEL` | `llava:latest` | Vision model (for image ingestion) |
 | `ROUTER_CONFIDENCE_THRESHOLD` | `0.6` | Minimum confidence for conditional router classification |
-| `TOKEN_THRESHOLD` | `4000` | Token count triggering summarization |
-| `TOKEN_SAFETY_BUFFER` | `200` | Reserved tokens for safety margin |
+| `TOKEN_THRESHOLD` | `500` | Token count triggering summarization |
+| `TOKEN_SAFETY_BUFFER` | `50` | Reserved tokens for safety margin |
 | `STM_WINDOW_SIZE` | `10` | Number of recent messages kept in STM |
 | `STM_TTL_SECONDS` | `86400` | STM expiration (24 hours) |
 
@@ -499,23 +504,25 @@ Retrieve structured memory context with per-tier breakdown.
       "timestamp": "2026-03-11T09:30:00.000Z"
     }
   ],
-  "vectors": [
+  "vector_results": [
     {
       "content": "We discussed using pgvector for similarity search...",
       "source": "vector",
       "token_count": 22,
       "relevance_score": 0.92,
       "timestamp": "2026-03-10T14:20:00.000Z",
-      "message_id": "msg-003"
+      "message_id": "msg-003",
+      "role": "assistant"
     }
   ],
-  "token_usage": {
+  "token_budget": {
     "stm": 45,
     "summary": 85,
     "vector": 22,
-    "total": 152,
-    "budget": 4000
-  }
+    "system": 50,
+    "total": 202
+  },
+  "totalTokensUsed": 152
 }
 ```
 
@@ -754,6 +761,214 @@ Tracked metrics include:
 
 ---
 
+### 5.6 Data Sources (Document & Image Ingestion)
+
+Ingest files into a conversation's memory. Documents are parsed, chunked, enriched with keywords/questions, and stored with vector embeddings for semantic retrieval.
+
+#### Supported Formats
+
+| Type | Formats | Endpoint |
+|------|---------|----------|
+| **Document** | PDF, DOCX, TXT, MD | `POST /conversations/:id/ingest/document` |
+| **Code** | JS, TS, Python, Java, Go, Rust, etc. | `POST /conversations/:id/ingest/code` |
+| **Spreadsheet** | CSV, XLSX | `POST /conversations/:id/ingest/spreadsheet` |
+| **Image (describe)** | PNG, JPG, JPEG, GIF, WebP, BMP | `POST /conversations/:id/ingest/image` |
+| **Image (OCR)** | PNG, JPG, JPEG, GIF, WebP, BMP | `POST /conversations/:id/ingest/image/ocr` |
+| **Image (full analysis)** | PNG, JPG, JPEG, GIF, WebP, BMP | `POST /conversations/:id/ingest/image/full` |
+| **Auto-detect** | All above | `POST /conversations/:id/ingest/auto` |
+
+#### POST /conversations/:id/ingest/document
+
+Ingest a document (PDF, DOCX, TXT, MD). The pipeline:
+1. **Parse** — Extract raw text (pdf-parse for PDFs, mammoth for DOCX, UTF-8 for TXT/MD)
+2. **Analyze** — Detect structure (headings, tables, code blocks, lists)
+3. **Chunk** — Split into semantic chunks (512 tokens, 50 token overlap)
+4. **Enrich** — Extract keywords + generate HyDE questions via LLM
+5. **Store** — Save as system messages with embeddings for vector search
+
+**Request:** `multipart/form-data` with `file` field
+
+```bash
+curl -X POST http://localhost:3000/conversations/{id}/ingest/document \
+  -F "file=@document.pdf"
+```
+
+**Response (200):**
+```json
+{
+  "success": true,
+  "message": "Document ingested successfully",
+  "data": {
+    "source_type": "document",
+    "file_name": "document.pdf",
+    "chunks_created": 12,
+    "embeddings_stored": 12,
+    "metadata": {
+      "document_type": "pdf",
+      "word_count": 3420,
+      "page_count": 5,
+      "block_count": 28
+    }
+  }
+}
+```
+
+---
+
+#### POST /conversations/:id/ingest/image
+
+Describe an image using a multimodal vision model (llava). Generates a text description of visual content and stores it as a searchable message with embedding.
+
+**Request:** `multipart/form-data` with `file` field
+
+```bash
+curl -X POST http://localhost:3000/conversations/{id}/ingest/image \
+  -F "file=@screenshot.png"
+```
+
+**Response (200):**
+```json
+{
+  "success": true,
+  "message": "Image ingested successfully",
+  "data": {
+    "source_type": "image",
+    "file_name": "screenshot.png",
+    "chunks_created": 1,
+    "embeddings_stored": 1,
+    "metadata": {
+      "image_format": "png",
+      "description_length": 482,
+      "vision_model": "llava"
+    }
+  }
+}
+```
+
+---
+
+#### POST /conversations/:id/ingest/image/ocr
+
+Extract text from an image using OCR via the vision model. Focuses on accurately reproducing all visible text, preserving layout, and converting tables to markdown format.
+
+**Request:** `multipart/form-data` with `file` field
+
+```bash
+curl -X POST http://localhost:3000/conversations/{id}/ingest/image/ocr \
+  -F "file=@receipt.jpg"
+```
+
+**Response (200):**
+```json
+{
+  "success": true,
+  "message": "Image OCR text extracted and ingested successfully",
+  "data": {
+    "source_type": "image",
+    "file_name": "receipt.jpg",
+    "chunks_created": 1,
+    "embeddings_stored": 1,
+    "metadata": {
+      "image_format": "jpg",
+      "extraction_mode": "ocr",
+      "extracted_text_length": 356,
+      "vision_model": "llava"
+    }
+  }
+}
+```
+
+---
+
+#### POST /conversations/:id/ingest/image/full
+
+Full image analysis — extracts text (OCR) AND describes visual elements in a single pass. Best for images that contain both text and diagrams/charts.
+
+**Request:** `multipart/form-data` with `file` field
+
+```bash
+curl -X POST http://localhost:3000/conversations/{id}/ingest/image/full \
+  -F "file=@diagram.png"
+```
+
+**Response (200):**
+```json
+{
+  "success": true,
+  "message": "Image fully analyzed and ingested successfully",
+  "data": {
+    "source_type": "image",
+    "file_name": "diagram.png",
+    "chunks_created": 1,
+    "embeddings_stored": 1,
+    "metadata": {
+      "image_format": "png",
+      "extraction_mode": "ocr+description",
+      "analysis_length": 890,
+      "vision_model": "llava"
+    }
+  }
+}
+```
+
+---
+
+#### POST /conversations/:id/ingest/auto
+
+Auto-detect file type by extension and route to the appropriate ingestion service.
+
+```bash
+curl -X POST http://localhost:3000/conversations/{id}/ingest/auto \
+  -F "file=@any-file.pdf"
+```
+
+---
+
+#### Image Ingestion Modes Comparison
+
+| Mode | Endpoint | Best For | What It Does |
+|------|----------|----------|--------------|
+| **Describe** | `/ingest/image` | Photos, diagrams, screenshots | Generates natural language description of visual content |
+| **OCR** | `/ingest/image/ocr` | Documents, receipts, scanned text | Extracts text exactly as it appears, preserves layout |
+| **Full** | `/ingest/image/full` | Charts with labels, annotated diagrams | Both OCR text extraction AND visual description |
+
+> **Note:** Image ingestion requires the `llava` model. Install it with: `ollama pull llava`
+
+---
+
+#### Document Ingestion Pipeline Diagram
+
+```
+File Upload (PDF/DOCX/TXT/MD/Image)
+         │
+         ▼
+  ┌──────────────┐
+  │   Parse      │  Extract raw text (pdf-parse / mammoth / UTF-8 / llava OCR)
+  └──────┬───────┘
+         ▼
+  ┌──────────────┐
+  │   Analyze    │  Detect headings, tables, code blocks, lists
+  └──────┬───────┘
+         ▼
+  ┌──────────────┐
+  │   Chunk      │  Split into 512-token semantic chunks (50 token overlap)
+  └──────┬───────┘
+         ▼
+  ┌──────────────┐
+  │   Enrich     │  Extract keywords + generate HyDE questions (LLM)
+  └──────┬───────┘
+         ▼
+  ┌──────────────┐
+  │   Embed      │  Generate vector embeddings (nomic-embed-text)
+  └──────┬───────┘
+         ▼
+  ┌──────────────┐
+  │   Store      │  Save to PostgreSQL + pgvector + Redis STM
+  └──────────────┘
+```
+
+---
+
 ## 6. Data Flow & Sequence Diagrams
 
 ### Adding a Message (Full Flow)
@@ -795,24 +1010,24 @@ Client                  API           TokenCounter    STM      Summary    Embedd
   │─────────────────────>│                │            │          │           │
   │                      │ allocBudget()  │            │          │           │
   │                      │───────────────>│            │          │           │
-  │                      │ {stm:1600,     │            │          │           │
-  │                      │  sum:800,      │            │          │           │
-  │                      │  vec:1200}     │            │          │           │
+  │                      │ {stm:180,      │            │          │           │
+  │                      │  sum:90,       │            │          │           │
+  │                      │  vec:135}      │            │          │           │
   │                      │<───────────────│            │          │           │
   │                      │                │            │          │           │
   │                      │ ── Promise.all ─────────────────────────────────┐ │
-  │                      │ retrieve(1600) │            │          │        │ │
+  │                      │ retrieve(180)  │            │          │        │ │
   │                      │────────────────────────────>│          │        │ │
-  │                      │ retrieve(800)  │            │          │        │ │
+  │                      │ retrieve(90)   │            │          │        │ │
   │                      │───────────────────────────────────────>│        │ │
-  │                      │ retrieve(1200) │            │          │        │ │
+  │                      │ retrieve(135)  │            │          │        │ │
   │                      │──────────────────────────────────────────────── │>│
   │                      │ <── results ────────────────────────────────────┘ │
   │                      │                │            │          │           │
   │                      │ redistribute   │            │          │           │
   │                      │ surplus tokens │            │          │           │
   │                      │                │            │          │           │
-  │  200 { stm, summaries, vectors }     │            │          │           │
+  │  200 { stm, summaries, vector_results, totalTokensUsed } │    │           │
   │<─────────────────────│                │            │          │           │
 ```
 
@@ -820,14 +1035,16 @@ Client                  API           TokenCounter    STM      Summary    Embedd
 
 ## 7. Token Budget System
 
-Mem_RAG uses a fixed token budget (default: 4000 tokens) split across tiers:
+Mem_RAG uses a fixed token budget (default: 500 tokens) split across tiers:
 
 ```
-Total Budget: 4000 tokens
-├── STM (40%)        → 1600 tokens — recent messages
-├── Summary (20%)    → 800 tokens  — compressed history
-├── Vector (30%)     → 1200 tokens — semantic search results
-└── System (10%)     → 400 tokens  — reserved for system prompt
+Total Budget: 500 tokens
+Safety Buffer: 50 tokens
+Effective Budget: 450 tokens
+├── STM (40%)        → 180 tokens — recent messages
+├── Summary (20%)    → 90 tokens  — compressed history
+├── Vector (30%)     → 135 tokens — semantic search results
+└── System (10%)     → 45 tokens  — reserved for system prompt
 ```
 
 ### How it works:
@@ -835,13 +1052,13 @@ Total Budget: 4000 tokens
 1. **Allocate** — budget is split by the ratios above
 2. **Retrieve** — each tier fills up to its allocation
 3. **Redistribute** — unused budget from STM/Summaries flows to Vector tier
-4. **Safety buffer** — 200 tokens reserved to prevent overflow
+4. **Safety buffer** — 50 tokens reserved to prevent overflow
 
 ### When summarization triggers:
 
-When a conversation's total token count exceeds the threshold (default: 4000), the system:
+When a conversation's total token count exceeds the threshold (default: 500), the system:
 1. Identifies un-summarized messages
-2. Sends them to GPT-4o-mini for structured summarization
+2. Sends them to Ollama (llama3.1) for structured summarization
 3. Saves the summary (intent, decisions, open tasks, context notes)
 4. Clears the Redis token count cache
 
@@ -849,8 +1066,8 @@ When a conversation's total token count exceeds the threshold (default: 4000), t
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `TOKEN_THRESHOLD` | 4000 | Triggers summarization |
-| `TOKEN_SAFETY_BUFFER` | 200 | Reserved margin |
+| `TOKEN_THRESHOLD` | 500 | Triggers summarization |
+| `TOKEN_SAFETY_BUFFER` | 50 | Reserved margin |
 | STM ratio | 40% | Recent message budget share |
 | Summary ratio | 20% | Summary budget share |
 | Vector ratio | 30% | Semantic search budget share |
@@ -899,7 +1116,8 @@ src/
 │   ├── app.config.ts
 │   ├── database.config.ts
 │   ├── redis.config.ts
-│   ├── openai.config.ts
+│   ├── ollama.config.ts
+│   ├── router.config.ts
 │   └── memory.config.ts
 │
 ├── common/                          # Shared utilities
@@ -1048,13 +1266,13 @@ If token counts in Redis drift from the database, the cache self-heals on next a
 redis-cli DEL "mem:tokens:<conversation-id>"
 ```
 
-### OpenAI API key invalid
+### Ollama connection refused
 
 ```
-401 Unauthorized — Incorrect API key provided
+ECONNREFUSED — Cannot connect to Ollama at http://localhost:11434
 ```
 
-**Fix:** Set `OPENAI_API_KEY` in your `.env` file with a valid key.
+**Fix:** Ensure Ollama is running: `ollama serve`. Verify with: `curl http://localhost:11434/api/tags`
 
 ---
 
@@ -1319,13 +1537,13 @@ Tokens: ["auth", "entic", "ation"]
 
 ### Why do we count tokens?
 
-1. **Billing**: OpenAI charges per token (~$0.01 per 1K tokens for GPT-4)
-2. **Limits**: Context windows are measured in tokens (e.g., 128K tokens)
-3. **Budgeting**: We need to know exactly how much space each message takes
+1. **Limits**: Context windows are measured in tokens (e.g., 128K tokens)
+2. **Budgeting**: We need to know exactly how much space each message takes
+3. **Cost tracking**: Even with free local models, token counts help optimize performance
 
 ### How tiktoken works
 
-We use **tiktoken** — the same tokenizer that OpenAI uses internally. This means our token counts match what the API will actually count.
+We use **tiktoken** — a well-established tokenizer — for consistent and accurate token counting across all models.
 
 ```typescript
 // src/token-counter/token-counter.service.ts
@@ -1375,7 +1593,7 @@ When a message is added:
 
 When checking if summarization is needed:
   GET "mem:tokens:conv-123"          ← Returns "1847"
-  Is 1847 >= 4000 (threshold)?       ← No, don't summarize yet
+  Is 1847 >= 500 (threshold)?        ← Yes, summarize now
 ```
 
 ---
@@ -1387,18 +1605,18 @@ When checking if summarization is needed:
 An **embedding** is a list of numbers (a vector) that represents the **meaning** of a text. Similar meanings produce similar numbers.
 
 ```
-"The cat sat on the mat"     → [0.12, -0.45, 0.78, 0.33, ...]  (1536 numbers)
+"The cat sat on the mat"     → [0.12, -0.45, 0.78, 0.33, ...]  (768 numbers)
 "A kitten rested on a rug"   → [0.11, -0.44, 0.77, 0.34, ...]  (very similar!)
 "Stock market crashed today"  → [0.89, 0.23, -0.56, 0.12, ...]  (very different)
 ```
 
-### Why 1536 numbers?
+### Why 768 numbers?
 
-OpenAI's `text-embedding-3-small` model maps text into a 1536-dimensional space. Each dimension captures some aspect of meaning (topic, sentiment, formality, etc.). More dimensions = more nuance.
+Ollama's `nomic-embed-text` model maps text into a 768-dimensional space. Each dimension captures some aspect of meaning (topic, sentiment, formality, etc.). More dimensions = more nuance.
 
 Think of it like coordinates:
 - **2D**: You can place a city on a map (latitude, longitude)
-- **1536D**: You can place a sentence in "meaning space" with incredible precision
+- **768D**: You can place a sentence in "meaning space" with high precision
 
 ### How embeddings enable "memory recall"
 
@@ -1428,28 +1646,25 @@ Step 3: Return the closest matches
 ```typescript
 // src/embedding/embedding.service.ts
 async generateEmbedding(text: string): Promise<number[]> {
-  const response = await this.openai.embeddings.create({
-    model: 'text-embedding-3-small',  // OpenAI's embedding model
-    input: text,                       // The text to embed
-  });
-  return response.data[0].embedding;   // Returns array of 1536 numbers
+  const response = await axios.post(
+    `${this.ollamaBaseUrl}/api/embed`,
+    { model: this.embeddingModel, input: text },  // Ollama's embedding API
+  );
+  return response.data.embeddings[0];              // Returns array of 768 numbers
 }
 ```
 
-This calls OpenAI's API:
+This calls Ollama's local API:
 ```
-POST https://api.openai.com/v1/embeddings
+POST http://localhost:11434/api/embed
 {
-  "model": "text-embedding-3-small",
+  "model": "nomic-embed-text",
   "input": "We decided to use PostgreSQL"
 }
 
 Response:
 {
-  "data": [{
-    "embedding": [0.0023, -0.009, 0.0156, ...],  ← 1536 floats
-    "index": 0
-  }]
+  "embeddings": [[0.0023, -0.009, 0.0156, ...]]   ← 768 floats
 }
 ```
 
@@ -1468,7 +1683,7 @@ Response:
 -- No similarity operators, no indexing, no search capability
 SELECT * FROM embeddings ORDER BY ???;  -- Can't search by similarity!
 
--- With pgvector: stored as vector(1536)
+-- With pgvector: stored as vector(768)
 -- Has similarity operators and can be indexed for fast search
 SELECT * FROM embeddings ORDER BY vector <=> '[0.1, 0.2, ...]'::vector;
 -- ↑ Returns rows ordered by cosine distance (most similar first)
@@ -1532,8 +1747,8 @@ Initially, TypeORM created the column as `double precision[]` (regular PostgreSQ
 ```sql
 -- Migration: fix-vector-column
 ALTER TABLE "embeddings" DROP COLUMN IF EXISTS "vector";
-ALTER TABLE "embeddings" ADD COLUMN "vector" vector(1536);
--- Now <=> works correctly!
+ALTER TABLE "embeddings" ADD COLUMN "vector" vector(768);
+-- Now <=> works correctly with nomic-embed-text (768 dimensions)!
 ```
 
 ---
@@ -1580,11 +1795,11 @@ Token count for conversation is incremented in Redis
   ↓
 Someone calls POST /memory/:conversationId/summarize
   ↓
-Is 4050 >= 4000 (threshold)?  → YES
+Is 4050 >= 500 (threshold)?  → YES
   ↓
 Find all messages NOT yet summarized (after the last summary's to_message_id)
   ↓
-Send to GPT-4o-mini with this prompt:
+Send to Ollama (llama3.1) with this prompt:
   "You are a conversation summarizer. Given these messages,
    produce a structured JSON summary with intent, decisions,
    open_tasks, context_notes, and content."
@@ -1643,18 +1858,18 @@ The retrieval engine is the **brain** of Mem_RAG. It takes a conversation ID and
 Input: conversationId = "conv-123", query = "database schema decision"
 
 Step 1: Allocate token budget
-  Total budget: 3800 tokens (4000 - 200 safety buffer)
-  ├── STM:     1520 tokens (40%)
-  ├── Summary:  760 tokens (20%)
-  ├── Vector:  1140 tokens (30%)
-  └── System:   380 tokens (10%, reserved)
+  Total budget: 450 tokens (500 - 50 safety buffer)
+  ├── STM:     180 tokens (40%)
+  ├── Summary:  90 tokens (20%)
+  ├── Vector:  135 tokens (30%)
+  └── System:   45 tokens (10%, reserved)
 
 Step 2: Retrieve from all three tiers IN PARALLEL
   ┌─────────────────────────────────────────────────────┐
   │                  Promise.all([                       │
-  │    stmService.retrieve(conv-123, "", 1520),         │
-  │    summarizationService.retrieve(conv-123, "", 760),│
-  │    embeddingService.retrieve(conv-123, query, 1140),│
+  │    stmService.retrieve(conv-123, "", 180),          │
+  │    summarizationService.retrieve(conv-123, "", 90), │
+  │    embeddingService.retrieve(conv-123, query, 135), │
   │  ])                                                  │
   └─────────────────────────────────────────────────────┘
   ↓ parallel ↓                    ↓ parallel ↓
@@ -1663,27 +1878,27 @@ Step 2: Retrieve from all three tiers IN PARALLEL
   3 messages (450 tok)   1 summary (200 tok)   2 matches (380 tok)
 
 Step 3: Calculate surplus
-  STM:     used 450 / budget 1520 → surplus 1070
-  Summary: used 200 / budget 760  → surplus 560
-  Vector:  used 380 / budget 1140 → surplus 760
-  Total surplus: 2390 tokens unused
+  STM:     used 100 / budget 180 → surplus 80
+  Summary: used 60 / budget 90   → surplus 30
+  Vector:  used 80 / budget 135  → surplus 55
+  Total surplus: 165 tokens unused
 
 Step 4: Redistribute surplus to vectors (most likely to have extra relevant content)
-  Re-query vectors with expanded budget: 380 + 2390 = 2770 tokens
-  → Vector now returns: 5 matches (980 tok)
+  Re-query vectors with expanded budget: 80 + 165 = 245 tokens
+  → Vector now returns: 5 matches (200 tok)
 
 Step 5: Assemble final context
   {
-    stm: [3 recent messages],            // 450 tokens
-    summaries: [1 compressed summary],    // 200 tokens
-    vectors: [5 semantic matches],        // 980 tokens
-    totalTokensUsed: 1630                 // Well within 3800 budget
+    stm: [3 recent messages],            // 100 tokens
+    summaries: [1 compressed summary],    // 60 tokens
+    vector_results: [5 semantic matches], // 200 tokens
+    totalTokensUsed: 360                  // Well within 450 budget
   }
 ```
 
 ### Why parallel retrieval?
 
-The three tiers are **independent** — STM reads from Redis, summaries read from PostgreSQL, vectors call OpenAI then query PostgreSQL. Running them in parallel cuts the latency from ~900ms to ~350ms:
+The three tiers are **independent** — STM reads from Redis, summaries read from PostgreSQL, vectors call Ollama then query PostgreSQL. Running them in parallel cuts the latency from ~900ms to ~350ms:
 
 ```
 Sequential:  STM(100ms) → Summary(200ms) → Vector(600ms) = 900ms
@@ -1722,16 +1937,16 @@ A fixed number of tokens that defines **how much context** the AI agent can rece
 ### Default budget allocation
 
 ```
-Total threshold: 4000 tokens
-Safety buffer:    200 tokens (reserved to prevent overflow)
-Effective budget: 3800 tokens
+Total threshold: 500 tokens
+Safety buffer:    50 tokens (reserved to prevent overflow)
+Effective budget: 450 tokens
 
 Distribution:
 ┌────────────────────────────────────────────────┐
 │  STM (40%)   │ Summary (20%) │ Vector (30%)    │ System │
-│  1520 tokens │  760 tokens   │ 1140 tokens     │  380   │
+│  180 tokens  │  90 tokens    │ 135 tokens      │  45    │
 ├──────────────┴───────────────┴─────────────────┴────────┤
-│              Total: 3800 tokens                         │
+│              Total: 450 tokens                          │
 └─────────────────────────────────────────────────────────┘
 ```
 
@@ -2074,7 +2289,7 @@ Migrations are **versioned changes** to your database schema. Instead of manuall
 
 ```
 Migration 1: Create tables (conversations, messages, embeddings, ...)
-Migration 2: Fix vector column type (double precision[] → vector(1536))
+Migration 2: Fix vector column type (double precision[] → vector(768))
 ```
 
 ### Migration commands
@@ -2122,7 +2337,7 @@ The ability to understand what your system is doing **from the outside**. Three 
 
 ```typescript
 this.logger.log('Summarized 50 messages for conversation conv-123');
-this.logger.error('Failed to generate embedding: OpenAI rate limit exceeded');
+this.logger.error('Failed to generate embedding: Ollama connection refused');
 ```
 
 In production, logs output as JSON for easy parsing by tools like ELK or Datadog:
@@ -2247,23 +2462,23 @@ If a user reports a bug:
    → Walk newest-first, collect within 760 token budget
    → Result: 1 summary, 180 tokens
 
-   Vectors (OpenAI + PostgreSQL):
-   → Generate embedding for "authentication" via OpenAI API
+   Vectors (Ollama + PostgreSQL):
+   → Generate embedding for "authentication" via Ollama API
    → SELECT ... FROM embeddings e JOIN messages m ... WHERE ... ORDER BY (e.vector <=> $1::vector) LIMIT 20
-   → Walk results, collect within 1140 token budget
+   → Walk results, collect within 135 token budget
    → Result: 3 semantic matches, 340 tokens
 
 5. Redistribute surplus:
-   Unused: (1520-620) + (760-180) + (1140-340) = 2280 tokens
+   Unused: (180-620) + (90-180) + (135-340) = surplus redistributed
    → Re-query vectors with expanded budget → gets 2 more matches
 
 6. Return assembled context:
    {
      stm: [...5 recent messages...],
      summaries: [...1 summary...],
-     vectors: [...5 semantic matches...],
+     vector_results: [...5 semantic matches...],
      totalTokensUsed: 1540,
-     allocation: { stm: 1520, summary: 760, vector: 1140, ... }
+     allocation: { stm: 180, summary: 90, vector: 135, ... }
    }
 
 7. Agent uses this context in its next LLM call:
@@ -2294,7 +2509,7 @@ If a user reports a bug:
 | **State Machine** | Pattern where an object has defined states and valid transitions |
 | **STM** | Short-Term Memory — Redis-cached recent messages |
 | **Surplus Redistribution** | Unused token budget from one tier given to another |
-| **Tiktoken** | OpenAI's tokenizer library for accurate token counting |
+| **Tiktoken** | Tokenizer library for accurate token counting |
 | **Token** | Smallest unit of text an LLM processes (roughly 3/4 of a word) |
 | **Token Budget** | Fixed number of tokens allocated for context assembly |
 | **TTL** | Time To Live — how long before a Redis key auto-expires |

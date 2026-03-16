@@ -43,11 +43,17 @@ export class EmbeddingService implements IMemoryTierProvider {
    * Generate an embedding vector for a single text string via Ollama.
    */
   async generateEmbedding(text: string): Promise<number[]> {
+    const trimmed = text?.trim();
+    if (!trimmed) {
+      throw new Error('Cannot generate embedding for empty text');
+    }
+
     return withRetry(
       async () => {
         const response = await axios.post(
           `${this.ollamaBaseUrl}/api/embed`,
-          { model: this.embeddingModel, input: text },
+          { model: this.embeddingModel, input: trimmed },
+          { timeout: 30000 },
         );
         return response.data.embeddings[0];
       },
@@ -59,11 +65,17 @@ export class EmbeddingService implements IMemoryTierProvider {
    * Generate embeddings for multiple texts via Ollama.
    */
   async generateEmbeddingsBatch(texts: string[]): Promise<number[][]> {
+    const trimmed = texts.map((t) => t?.trim()).filter(Boolean);
+    if (!trimmed.length) {
+      return [];
+    }
+
     return withRetry(
       async () => {
         const response = await axios.post(
           `${this.ollamaBaseUrl}/api/embed`,
-          { model: this.embeddingModel, input: texts },
+          { model: this.embeddingModel, input: trimmed },
+          { timeout: 60000 },
         );
         return response.data.embeddings;
       },
@@ -73,7 +85,7 @@ export class EmbeddingService implements IMemoryTierProvider {
 
   /**
    * Store a message embedding. Implements IMemoryTierProvider.store().
-   * Generates the embedding via OpenAI and inserts with raw SQL for pgvector support.
+   * Generates the embedding via Ollama and inserts with raw SQL for pgvector support.
    */
   async store(conversationId: string, message: IMessage): Promise<void> {
     const existing = await this.embeddingRepo.findOne({
@@ -184,6 +196,7 @@ export class EmbeddingService implements IMemoryTierProvider {
         relevance_score: 1 - row.distance, // cosine similarity = 1 - cosine distance
         timestamp: new Date(row.created_at),
         message_id: row.message_id,
+        role: row.role,
       });
 
       remaining -= row.token_count;

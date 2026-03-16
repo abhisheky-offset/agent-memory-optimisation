@@ -3,12 +3,26 @@ import { ConfigService } from '@nestjs/config';
 import axios from 'axios';
 import { RouteType, RouteDecision } from './route-type.enum';
 
-const ROUTER_SYSTEM_PROMPT = `You are a query router for an AI assistant. Your job is to classify the user's message into exactly ONE of these routes:
+const ROUTER_SYSTEM_PROMPT = `You are a query router for an AI assistant with a memory system. Your job is to classify the user's message into exactly ONE of these routes:
 
-- "direct": Simple greetings (hi, hello, thanks), small talk, general knowledge questions, or anything that does NOT need prior conversation context to answer.
-- "rag": Questions or requests that need context from prior conversation history, documents, or memory to answer properly. This includes follow-up questions, references to past discussions, or domain-specific queries.
+- "direct": ONLY for simple greetings (hi, hello, thanks) or small talk with NO reference to prior conversation. Use this very sparingly.
+- "rag": Use this for almost everything else. This includes: any factual question, any statement providing information, any follow-up or reference to previous messages, any question that MIGHT benefit from prior conversation context. When in doubt, ALWAYS choose "rag".
 - "summarize": The user is explicitly asking for a summary, recap, or overview of the conversation or a topic discussed earlier.
-- "clarify": The message is too vague, ambiguous, or incomplete to determine intent. The assistant should ask for clarification.
+- "clarify": The message is too vague, ambiguous, or incomplete to determine intent.
+
+IMPORTANT: The assistant has a memory system that stores conversation history. Even general knowledge questions should use "rag" because the user may have discussed related topics earlier. Only use "direct" for pure greetings like "hi" or "thanks". Statements providing facts or information should ALWAYS be "rag" so the memory system can provide relevant context.
+
+Respond ONLY with valid JSON in this exact format (no markdown, no extra text):
+{"route": "<route>", "confidence": <0.0-1.0>, "reasoning": "<brief explanation>"}`;
+
+const ROUTER_SYSTEM_PROMPT_WITH_DOCS = `You are a query router for an AI assistant with a memory system AND ingested documents. Your job is to classify the user's message into exactly ONE of these routes:
+
+- "direct": ONLY simple greetings (hi, hello, thanks) or small talk. Almost nothing should be "direct" since documents are loaded.
+- "rag": Use this for virtually everything. ANY question, statement, or request should use "rag" to check documents and conversation history. This includes factual questions, follow-ups, references to past discussions, and domain-specific queries.
+- "summarize": The user is explicitly asking for a summary, recap, or overview.
+- "clarify": The message is too vague, ambiguous, or incomplete to determine intent.
+
+CRITICAL: Documents and conversation history are loaded. ALWAYS prefer "rag" unless the message is a pure greeting like "hi" or "thanks".
 
 Respond ONLY with valid JSON in this exact format (no markdown, no extra text):
 {"route": "<route>", "confidence": <0.0-1.0>, "reasoning": "<brief explanation>"}`;
@@ -39,21 +53,31 @@ export class ConditionalRouterService {
    * Classify a user query into a route type using LLM.
    * Falls back to RAG route if classification fails or confidence is low.
    */
-  async classify(userMessage: string): Promise<RouteDecision> {
+  async classify(
+    userMessage: string,
+    hasDocuments = false,
+    messageCount = 0,
+  ): Promise<RouteDecision> {
     try {
-      const response = await axios.post(
-        `${this.ollamaBaseUrl}/api/chat`,
-        {
-          model: this.chatModel,
-          messages: [
-            { role: 'system', content: ROUTER_SYSTEM_PROMPT },
-            { role: 'user', content: userMessage },
-          ],
-          stream: false,
-          options: { temperature: 0.1 },
-        },
-        { timeout: 30000 },
-      );
+      const systemPrompt = hasDocuments
+        ? ROUTER_SYSTEM_PROMPT_WITH_DOCS
+        : ROUTER_SYSTEM_PROMPT;
+
+      // Add conversation context hint so the router knows there's history
+      let contextHint = '';
+      if (messageCount > 0) {
+        contextHint = `\n[Context: This conversation already has ${messageCount} messages. The user may be referencing earlier parts of the conversation.]`;
+      }
+
+      const response = await axios.post(`${this.ollamaBaseUrl}/api/chat`, {
+        model: this.chatModel,
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userMessage + contextHint },
+        ],
+        stream: false,
+        options: { temperature: 0.1 },
+      });
 
       const raw = response.data.message?.content ?? '';
       const decision = this.parseRouteDecision(raw);
@@ -77,7 +101,9 @@ export class ConditionalRouterService {
       return decision;
     } catch (error) {
       this.logger.error(`Router classification failed: ${error.message}`);
-      return this.fallbackDecision('Router classification error, defaulting to RAG');
+      return this.fallbackDecision(
+        'Router classification error, defaulting to RAG',
+      );
     }
   }
 
@@ -91,7 +117,10 @@ export class ConditionalRouterService {
 
       const parsed = JSON.parse(jsonMatch[0]);
       const route = this.validateRoute(parsed.route);
-      const confidence = Math.min(1, Math.max(0, Number(parsed.confidence) || 0));
+      const confidence = Math.min(
+        1,
+        Math.max(0, Number(parsed.confidence) || 0),
+      );
       const reasoning = String(parsed.reasoning || '');
 
       return { route, confidence, reasoning };

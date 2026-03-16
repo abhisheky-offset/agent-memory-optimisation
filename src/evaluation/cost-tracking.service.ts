@@ -7,14 +7,11 @@ import {
   CostSummary,
 } from './interfaces/evaluation.interface';
 
-/** Cost per 1M tokens for different models (in USD). Configurable. */
+/** Cost per 1M tokens for different models (in USD). All local Ollama models = free. */
 const MODEL_COSTS: Record<string, { input: number; output: number }> = {
-  'llama3.1:latest': { input: 0, output: 0 },       // Local model, no API cost
+  'llama3.1:latest': { input: 0, output: 0 },       // Local chat model
   'nomic-embed-text': { input: 0, output: 0 },       // Local embedding model
   'llava': { input: 0, output: 0 },                  // Local vision model
-  'gpt-4o': { input: 2.50, output: 10.00 },
-  'gpt-4o-mini': { input: 0.15, output: 0.60 },
-  'text-embedding-3-small': { input: 0.02, output: 0 },
 };
 
 const REDIS_COST_PREFIX = 'cost:';

@@ -8,6 +8,7 @@ import {
 } from '../memory/memory-retrieval.service';
 import { TokenCounterService } from '../token-counter/token-counter.service';
 import { EmbeddingService } from '../embedding/embedding.service';
+import { STMService } from '../stm/stm.service';
 import { ConditionalRouterService } from '../router/conditional-router.service';
 import { RouteType, RouteDecision } from '../router/route-type.enum';
 import { Message } from '../database/entities/message.entity';
@@ -59,6 +60,7 @@ export class ChatService {
     private readonly memoryService: MemoryRetrievalService,
     private readonly tokenCounter: TokenCounterService,
     private readonly embeddingService: EmbeddingService,
+    private readonly stmService: STMService,
     private readonly router: ConditionalRouterService,
     private readonly configService: ConfigService,
   ) {
@@ -102,8 +104,12 @@ export class ChatService {
         this.logger.warn(`Embedding generation failed: ${err.message}`),
       );
 
-    // 3. Route the query
-    const routeDecision = await this.router.classify(dto.content);
+    // 3. Route the query (check if conversation has ingested documents and message count to guide routing)
+    const [hasDocuments, stmLength] = await Promise.all([
+      this.conversationService.hasIngestedDocuments(conversationId),
+      this.stmService.getLength(conversationId),
+    ]);
+    const routeDecision = await this.router.classify(dto.content, hasDocuments, stmLength);
 
     // 4. Process based on route
     let assistantContent: string;
@@ -189,7 +195,7 @@ export class ChatService {
       memory_used: {
         stm_count: memoryContext.stm.length,
         summary_count: memoryContext.summaries.length,
-        vector_count: memoryContext.vectors.length,
+        vector_count: memoryContext.vector_results.length,
         total_tokens_used: memoryContext.totalTokensUsed,
       },
       summarization_triggered: summarizationTriggered,
@@ -312,8 +318,8 @@ export class ChatService {
     return {
       stm: [],
       summaries: [],
-      vectors: [],
-      allocation: this.tokenCounter.allocateBudget(),
+      vector_results: [],
+      token_budget: this.tokenCounter.allocateBudget(),
       totalTokensUsed: 0,
     };
   }
@@ -333,10 +339,10 @@ export class ChatService {
         memory.summaries.map((s) => s.content).join('\n\n');
     }
 
-    if (memory.vectors.length > 0) {
+    if (memory.vector_results.length > 0) {
       system +=
         '\n\n## Relevant Past Messages\n' +
-        memory.vectors.map((v) => v.content).join('\n');
+        memory.vector_results.map((v) => v.content).join('\n');
     }
 
     messages.push({ role: 'system', content: system });

@@ -9,8 +9,8 @@ import { ITokenAllocation } from '../common/interfaces/token-budget.interface';
 export interface MemoryContext {
   stm: IMemoryResult[];
   summaries: IMemoryResult[];
-  vectors: IMemoryResult[];
-  allocation: ITokenAllocation;
+  vector_results: IMemoryResult[];
+  token_budget: ITokenAllocation;
   totalTokensUsed: number;
 }
 
@@ -39,13 +39,13 @@ export class MemoryRetrievalService {
     conversationId: string,
     query: string,
   ): Promise<MemoryContext> {
-    const allocation = this.tokenCounter.allocateBudget();
+    const token_budget = this.tokenCounter.allocateBudget();
 
     // Phase 1: Retrieve from all three tiers in parallel
     const [stmResults, summaryResults, vectorResults] = await Promise.all([
-      this.stmService.retrieve(conversationId, query, allocation.stm),
-      this.summarizationService.retrieve(conversationId, query, allocation.summary),
-      this.embeddingService.retrieve(conversationId, query, allocation.vector),
+      this.stmService.retrieve(conversationId, query, token_budget.stm),
+      this.summarizationService.retrieve(conversationId, query, token_budget.summary),
+      this.embeddingService.retrieve(conversationId, query, token_budget.vector),
     ]);
 
     const stmUsed = this.sumTokens(stmResults);
@@ -53,9 +53,9 @@ export class MemoryRetrievalService {
     const vectorUsed = this.sumTokens(vectorResults);
 
     // Phase 2: Redistribute unused budget
-    const stmRemaining = allocation.stm - stmUsed;
-    const summaryRemaining = allocation.summary - summaryUsed;
-    const vectorRemaining = allocation.vector - vectorUsed;
+    const stmRemaining = token_budget.stm - stmUsed;
+    const summaryRemaining = token_budget.summary - summaryUsed;
+    const vectorRemaining = token_budget.vector - vectorUsed;
     const surplus = stmRemaining + summaryRemaining + vectorRemaining;
 
     let finalStm = stmResults;
@@ -85,14 +85,14 @@ export class MemoryRetrievalService {
     this.logger.debug(
       `Memory retrieval for ${conversationId}: STM=${this.sumTokens(finalStm)}, ` +
       `Summary=${this.sumTokens(finalSummaries)}, Vector=${this.sumTokens(finalVectors)}, ` +
-      `Total=${totalTokensUsed}/${allocation.total}`,
+      `Total=${totalTokensUsed}/${token_budget.total}`,
     );
 
     return {
       stm: finalStm,
       summaries: finalSummaries,
-      vectors: finalVectors,
-      allocation,
+      vector_results: finalVectors,
+      token_budget,
       totalTokensUsed,
     };
   }
@@ -114,10 +114,10 @@ export class MemoryRetrievalService {
       );
     }
 
-    if (meta.vectors.length > 0) {
+    if (meta.vector_results.length > 0) {
       sections.push(
         '## Relevant Past Messages\n' +
-        meta.vectors.map((v) => v.content).join('\n'),
+        meta.vector_results.map((v) => v.content).join('\n'),
       );
     }
 

@@ -1,0 +1,8 @@
+RAG_TEST_DOCUMENT
+
+The capital of Mars Colony Alpha is Ares City.
+Mars Colony Alpha was established in 2091.
+The colony uses Solar Fusion Reactors for energy.
+The official language of Mars Colony Alpha is Neo-Latin.
+The population of Mars Colony Alpha is 120000 people.
+EOF

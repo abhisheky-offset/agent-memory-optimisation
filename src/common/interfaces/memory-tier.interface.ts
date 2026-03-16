@@ -13,6 +13,12 @@ export interface IMemoryResult {
   relevance_score?: number;
   timestamp: Date;
   message_id?: string;
+  role?: string;
+  // Summary-specific fields
+  intent?: string;
+  decisions?: string[];
+  open_tasks?: string[];
+  context_notes?: string[];
 }
 
 export interface IMemoryTierProvider {

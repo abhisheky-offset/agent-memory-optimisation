@@ -106,6 +106,44 @@ export class DataSourceController {
     return ResponseUtil.success(result, 'Image ingested successfully');
   }
 
+  @Post('image/ocr')
+  @UseInterceptors(FileInterceptor('file'))
+  @ApiConsumes('multipart/form-data')
+  @ApiOperation({ summary: 'Extract text from an image using OCR via vision model' })
+  @ApiParam({ name: 'conversationId', type: 'string', format: 'uuid' })
+  @ApiBody({ schema: FILE_UPLOAD_SCHEMA })
+  async ingestImageOcr(
+    @Param('conversationId', ParseUUIDPipe) conversationId: string,
+    @UploadedFile() file: Express.Multer.File,
+  ) {
+    if (!file) throw new BadRequestException('File is required');
+    const result = await this.imageIngestion.ingestOcr(
+      conversationId,
+      file.buffer,
+      file.originalname,
+    );
+    return ResponseUtil.success(result, 'Image OCR text extracted and ingested successfully');
+  }
+
+  @Post('image/full')
+  @UseInterceptors(FileInterceptor('file'))
+  @ApiConsumes('multipart/form-data')
+  @ApiOperation({ summary: 'Extract text (OCR) and describe visual content from an image' })
+  @ApiParam({ name: 'conversationId', type: 'string', format: 'uuid' })
+  @ApiBody({ schema: FILE_UPLOAD_SCHEMA })
+  async ingestImageFull(
+    @Param('conversationId', ParseUUIDPipe) conversationId: string,
+    @UploadedFile() file: Express.Multer.File,
+  ) {
+    if (!file) throw new BadRequestException('File is required');
+    const result = await this.imageIngestion.ingestFull(
+      conversationId,
+      file.buffer,
+      file.originalname,
+    );
+    return ResponseUtil.success(result, 'Image fully analyzed and ingested successfully');
+  }
+
   @Post('auto')
   @UseInterceptors(FileInterceptor('file'))
   @ApiConsumes('multipart/form-data')

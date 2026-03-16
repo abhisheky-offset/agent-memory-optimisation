@@ -71,6 +71,7 @@ export class STMService implements IMemoryTierProvider {
         token_count: msg.token_count,
         timestamp: new Date(msg.created_at),
         message_id: msg.id,
+        role: msg.role,
       });
 
       remainingBudget -= msg.token_count;

@@ -2,7 +2,7 @@ import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, FindOptionsWhere } from 'typeorm';
 import { Conversation } from '../database/entities/conversation.entity';
-import { Message } from '../database/entities/message.entity';
+import { Message, MessageRole } from '../database/entities/message.entity';
 import { TokenCounterService } from '../token-counter/token-counter.service';
 import { STMService } from '../stm/stm.service';
 import { IMessage } from '../common/interfaces/message.interface';
@@ -133,5 +133,18 @@ export class ConversationService {
       );
     }
     return message;
+  }
+
+  /**
+   * Check if a conversation has any ingested documents (system messages from ingestion).
+   */
+  async hasIngestedDocuments(conversationId: string): Promise<boolean> {
+    const count = await this.messageRepo.count({
+      where: {
+        conversation_id: conversationId,
+        role: MessageRole.SYSTEM,
+      },
+    });
+    return count > 0;
   }
 }
